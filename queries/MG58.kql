@@ -24,7 +24,7 @@ let G = (Span:timespan) {
 let Recent=G(3h);
 let Success=Recent | where Ok;
 let WorkloadAudit = OfficeActivity
-| where TimeGenerated >= ago(1d)
+| where TimeGenerated >= ago(27h)
 | where isempty(ResultStatus) or ResultStatus in~ ("Succeeded","Success","True","PartiallySucceeded")
 | extend WorkToken=tostring(AppAccessContext.UniqueTokenId),
          WorkSession=tostring(AppAccessContext.AADSessionId)
@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let GrantAudit = AuditLogs
-| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| where TimeGenerated >= ago(27h) and (Result =~ "success" or ResultType =~ "Success")
 | where OperationName in~ ("Consent to application","Add delegated permission grant","Add app role assignment to service principal","Add app role assignment to the service principal")
 | extend GrantTime=coalesce(ActivityDateTime,TimeGenerated),
     GrantActor=tolower(coalesce(tostring(InitiatedBy.user.id),tostring(InitiatedBy.app.servicePrincipalId),tostring(InitiatedBy.app.appId))),

@@ -32,20 +32,21 @@ let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
 | project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
-let Relevant = Changes | where Action has_any ("authentication","security defaults","authorization") and Action has_any ("update","delete","set") ;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
+let Relevant = Changes | where (Action has_any ("authentication","authorization") or Action contains "security defaults") and Action has_any ("update","delete","set","reset") ;
 let Hits = materialize(
 Success
 | where IsWrite and (Path startswith "/policies/authenticationmethodspolicy" or Path startswith "/policies/identitysecuritydefaultsenforcementpolicy" or Path startswith "/policies/authorizationpolicy")
 | extend GraphActor=tolower(coalesce(UserId,ServicePrincipalId,AppId))
 | join kind=inner Relevant on $left.GraphActor == $right.AuditActor
 | where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= 30
-| summarize arg_min(AuditTime, *) by RequestId
+| extend AuditDistance=abs(datetime_diff("second",TimeGenerated,AuditTime))
+| summarize arg_min(AuditDistance, *) by AadTenantId,RequestId
 );
 let CorrelationAuth = union isfuzzy=true
     SigninLogs, AADNonInteractiveUserSignInLogs,

@@ -120,7 +120,7 @@ def review(rules, old_base, audit, office, identity, signins):
 | extend Prop=tostring(P.displayName), NewValue=tolower(tostring(parse_json(tostring(P.newValue))))
 | extend StateAction=case(Action contains "Enable account" or (Prop =~ "AccountEnabled" and NewValue has "true"),"Enabled",
     Action contains "Disable account" or (Prop =~ "AccountEnabled" and NewValue has "false"),"Disabled",
-    Action has "revoke","Revoked","Other")
+    Action in~ ("Revoke all refresh tokens","Revoke sign-in sessions","Revoke all sessions","Update StsRefreshTokenValidFrom Timestamp") or (Prop =~ "StsRefreshTokenValidFrom" and isnotempty(NewValue) and tostring(P.oldValue) != tostring(P.newValue)),"Revoked","Other")
 | where StateAction != "Other"
 | summarize arg_max(AuditTime,*) by TargetId,AuditId;
 '''
@@ -157,7 +157,7 @@ Success
     setq(42,GRANTS+r'''let HighImpact=GrantAudit
 | where GrantPermissionText matches regex @"'''+PERM_REGEX+r'''";
 Success
-| where IsWrite and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")
+| where RequestMethod in~ ("POST","PATCH") and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")
 | join kind=inner HighImpact on $left.ActorKey==$right.GrantActor
 | where abs(datetime_diff("minute",TimeGenerated,GrantTime))<=30
 | summarize arg_max(GrantTime,*) by RequestId
@@ -209,12 +209,11 @@ Success
     # Distinguish PIM and directory role writes; limit invited guest to explicit
     # user invitation audit action instead of any invitation (e.g. sharing).
     R(44)['query']=R(44)['query'].replace('Action has "invite" or Action has "invitation"','Action in~ ("Invite external user","Invite user","Redeem external user invite")')
-    R(45)['query']=R(45)['query'].replace('Path contains "/resetpassword" or Family == "users"','Path contains "/resetpassword" or Path matches regex @"^/users/[^/]+/?$"')
     # Direct Graph email/file evidence: only require workload evidence for
     # assertions needing workload-only attributes, such as anonymous sharing.
-    def addwork(n, filt, ops, threshold=None, metric='dcount(RequestId)',metricname='Requests',more_agg='',tail='',logic=None):
+    def addwork(n, filt, ops, threshold=None, metric='dcount(RequestId)',metricname='Requests',more_agg='',tail='',logic=None,stream='Success'):
         relevant=office+f'''let EligibleWork = WorkloadAudit | where {ops};
-let GraphHits = materialize(Success | where {filt});
+let GraphHits = materialize({stream} | where {filt});
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken
@@ -231,28 +230,37 @@ GraphHits
     addwork(52,MAIL_WHERE+' and isnotempty(MailboxKey)','Operation in~ ("MailItemsAccessed","MessageBind","FolderBind")',10,'dcount(MailboxKey)','MailboxCount',', MailboxKeys=make_set(MailboxKey,50)',logic='Detect a caller/app reading at least ten distinct mailbox path identities in an hour; object-ID/UPN aliasing can overcount. Exact token workload evidence is optional.')
     addwork(53,MAIL_WHERE+' and (RequestUri contains "$search" or RequestUri contains "%24search" or RequestUri contains "$filter" or RequestUri contains "%24filter")','Operation in~ ("MailItemsAccessed","MessageBind","FolderBind")',30,logic='Detect 30+ Graph mailbox query/search/filter requests by caller/app within an hour, optionally enrich with Exchange audit.')
     addwork(54,MAIL_WHERE+' and Path contains "/attachments"','Operation in~ ("AttachmentAccess","MailItemsAccessed")',50,logic='Detect 50+ Graph mail attachment retrieval or enumeration requests by actor/app in an hour, optionally enrich with attachment audit.')
-    addwork(55,'IsWrite and IsMail and Path contains "/messagerules"','Operation in~ ("New-InboxRule","Set-InboxRule","UpdateInboxRules")',logic='Detect a successful Graph inbox-rule write. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.')
+    addwork(55,'RequestMethod in~ ("POST","PATCH") and IsMail and Path matches regex @"/messagerules(/[^/]+)?/?$"','Operation in~ ("New-InboxRule","Set-InboxRule","UpdateInboxRules")',logic='Detect successful Graph inbox-rule creation or modification. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.')
     # MG56 stays audit-required; only match forwarding configuration or forwarding
     # operation, not broad "Send" records or generic mailbox mutation.
     R(56)['query']=R(56)['query'].replace('IsWrite and (Path contains "/messagerules" or Path contains "/mailboxsettings" or Path contains "/forward")','IsWrite and IsMail and (Path contains "/messagerules" or Path contains "/mailboxsettings")').replace(',"Set-Mailbox","Send")',',"Set-Mailbox")').replace('WorkDetails has_any ("ForwardTo","ForwardAsAttachmentTo","RedirectTo","ForwardingSmtpAddress","ForwardingAddress")','WorkDetails matches regex @"(?i)(ForwardTo|ForwardAsAttachmentTo|RedirectTo|ForwardingSmtpAddress|ForwardingAddress)"')
     R(57)['query']=R(57)['query'].replace('RequestMethod =~ "POST" and Path matches regex','RequestMethod =~ "POST" and IsMail and Path matches regex')
-    addwork(59,'IsMail and ((RequestMethod =~ "DELETE" and Path contains "/messages") or (RequestMethod =~ "POST" and Path contains "/move"))','Operation in~ ("Move","MoveToDeletedItems","SoftDelete","HardDelete")',50,logic='Detect 50+ successful Exchange message move/delete requests by actor/app in one hour; optional workload evidence corroborates actual actions.')
+    addwork(59,'IsMail and ((RequestMethod =~ "DELETE" and Path matches regex @"/messages/[^/]+/?$") or (RequestMethod =~ "POST" and Path matches regex @"/messages/[^/]+/(move|permanentdelete)/?$"))','Operation in~ ("Move","MoveToDeletedItems","SoftDelete","HardDelete")',50,logic='Detect 50+ successful Exchange message move/delete requests by actor/app in one hour; optional workload evidence corroborates actual actions.')
     addwork(60,'IsWrite and IsMail and Path contains "/mailboxsettings"','Operation in~ ("Set-Mailbox","Set-MailboxRegionalConfiguration","Set-MailboxAutoReplyConfiguration","UpdateInboxRules")',logic='Detect successful Graph mailbox-settings change with optional Exchange audit; review the setting actually modified.')
     addwork(62,'RequestMethod =~ "GET" and Path matches regex @"^/(me|users/[^/]+)/(contacts|contactfolders|calendar|calendars|calendarview|events)(/|$)"','Operation in~ ("MailItemsAccessed","FolderBind","MessageBind","Create","Update")',100,logic='Detect high-volume Exchange calendar/contact API requests by actor/app in an hour. Office audit is optional context and may not log equivalent read operations.')
     # Files, sharing, Teams.
-    addwork(63,FILES_WHERE,'Operation in~ ("FileAccessed","FileDownloaded","FileSyncDownloadedFull")',100,logic='Detect high-volume Graph site/drive API retrieval or enumeration requests (100 per actor/app per hour); optional file access/download audit.')
+    # A file content request often succeeds with a redirect to another host.
+    # Only the request is visible. Never count redirect bytes as file size.
+    content=r'Path matches regex @"^/((drives/[^/]+|drive|(me|users/[^/]+|groups/[^/]+|sites/[^/]+)/drive)/(items/[^/]+|root:/.+:)|shares/[^/]+/driveitem)/content/?$"'
+    file_read=f'RequestMethod =~ "GET" and ((Ok and IsFiles) or (ResponseStatusCode == 302 and {content}))'
+    addwork(63,file_read,'Operation in~ ("FileAccessed","FileDownloaded","FileSyncDownloadedFull")',100,more_agg=', RedirectRequests=dcountif(RequestId,ResponseStatusCode == 302)',logic='Count 100 site or drive reads per actor and app in one hour. Include HTTP 302 only on recognized driveItem content routes. A redirect records a request and cannot prove download completion. Check file audit for access evidence.',stream='Recent')
     addwork(64,FILES_WHERE,'Operation in~ ("FileAccessed","FileDownloaded","FileSyncDownloadedFull")',52428800,'sum(ResponseSizeBytes)','ResponseBytes',logic='Detect at least 50 MiB of successful Graph response data from drive/site APIs within one hour. Response bytes are not proof of actual downloads; file audit adds optional corroboration.')
-    R(65)['query']=R(65)['query'].replace('RequestMethod =~ "GET" and (Path contains "/drive" or Path contains "/sites")','RequestMethod =~ "GET" and IsFiles')
+    for n in (65,69):
+        q=R(n)['query'].replace('Success\n| where '+FILES_WHERE,'Recent\n| where '+file_read)
+        if n==65:
+            q=q.replace('Ok and TimeGenerated < ago(3h) and '+FILES_WHERE,'TimeGenerated < ago(3h) and '+file_read)
+        R(n)['query']=q
+        R(n)['logic']+=' Include HTTP 302 on driveItem content routes. A redirect alone cannot establish transfer. Verify the file and time with the token-linked audit evidence.'
     # External guest/partner corroboration from explicit OfficeActivity target type.
     R(66)['query']=R(66)['query'].replace('IsWrite and (Path contains "/invite" or Path contains "/permissions")','IsWrite and IsFiles and (Path contains "/invite" or Path contains "/permissions" or Path contains "/createlink")').replace('Operation in~ ("SharingInvitationCreated","SharingSet","AddedToSecureLink","SharingInvitationAccepted")','Operation in~ ("SharingInvitationCreated","SharingSet","AddedToSecureLink","SharingInvitationAccepted") | where WorkTargetType in~ ("Guest","Partner")')
     R(66)['logic']='Match successful Graph file permission/link mutation by exact token to a sharing audit record explicitly identifying a Guest or Partner target; does not assume every sharing operation is external.'
     R(66)['tune']='External target type may be missing on some sharing records. Review actual recipient, organization and permission; approved guest collaboration is normal.'
     R(67)['query']=R(67)['query'].replace('RequestMethod =~ "POST" and Path contains "/createlink"','RequestMethod =~ "POST" and IsFiles and Path contains "/createlink"')
-    addwork(68,'IsFiles and RequestMethod in~ ("PATCH","PUT","DELETE") and Path matches regex @"(/items/[^/]+|/root|/lists/[^/]+/items/[^/]+)(/|$)"','Operation in~ ("FileDeleted","FileModified","FileRecycled","FileRenamed","FolderDeleted")',50,logic='Detect 50+ candidate file/item mutation requests in an hour, with optional audit. Review verb, path, actual delta and distinction from list item operations.')
+    addwork(68,'IsFiles and RequestMethod in~ ("PATCH","PUT","DELETE") and Path matches regex @"(/items/[^/]+|/root:/.+:|/items/[^/]+:/.+:)(/content|/fields)?/?$"','Operation in~ ("FileDeleted","FileModified","FileRecycled","FileRenamed","FolderDeleted")',50,logic='Detect 50+ candidate file/item mutation requests in an hour, with optional audit. Review verb, path, actual delta and distinction from list item operations.')
     R(69)['query']=R(69)['query'].replace('dcountif(WorkSite,isnotempty(WorkSite))','dcountif(WorkSite,isnotempty(WorkSite))').replace('WorkOperations=make_set(Operation,20),','WorkOperations=make_set(Operation,20), Sites=make_set(WorkSite,50),')
-    addwork(70,'RequestMethod =~ "GET" and IsTeams and Path contains "/messages"','Operation in~ ("MessageRead","MessagesListed","ChatRetrieved","MessageHostedContentRead")',50,logic='Detect 50+ Teams message retrieval/list requests per actor/app in an hour; attach token-related Teams audit where recorded.')
-    addwork(71,'RequestMethod =~ "POST" and IsTeams and Path contains "/messages"','Operation =~ "MessageSent"',30,logic='Detect 30+ Teams message-posting Graph requests within an hour, independently of audit availability.')
-    addwork(72,'IsWrite and IsTeams and (Path contains "/members" or Path contains "/installedapps")','Operation in~ ("MemberAdded","MemberRemoved","MemberRoleChanged","AppInstalled","AppUninstalled","AppUpgraded")',logic='Detect Graph Teams membership/app installation changes; attach audit evidence where available.')
+    addwork(70,'RequestMethod =~ "GET" and IsTeams and Path matches regex @"/(messages|getallmessages)(/|$)"','Operation in~ ("MessageRead","MessagesListed","ChatRetrieved","MessageHostedContentRead")',50,logic='Detect 50+ Teams message reads, including channel and chat getAllMessages requests, per actor/app in an hour; attach token-related Teams audit where recorded.')
+    addwork(71,'RequestMethod =~ "POST" and IsTeams and Path matches regex @"^/((me/|users/[^/]+/)?chats/[^/]+/messages|teams/[^/]+/channels/[^/]+/messages(/[^/]+/replies)?)/?$"','Operation =~ "MessageSent"',30,logic='Detect 30+ Teams message-posting Graph requests within an hour, independently of audit availability.')
+    addwork(72,'IsWrite and Path matches regex @"^/((teams/[^/]+(/channels/[^/]+)?|chats/[^/]+)/(members|installedapps)|(users/[^/]+|me)/teamwork/installedapps)(/|$)"','Operation in~ ("MemberAdded","MemberRemoved","MemberRoleChanged","AppInstalled","AppUninstalled","AppUpgraded")',logic='Detect Graph Teams membership/app installation changes; attach audit evidence where available.')
 
     # Separate Graph successes and direct Intune evidence with actual managed device ID.
     setq(78,r'''let Intune=IntuneAuditLogs|where TimeGenerated>=ago(1d)
@@ -290,6 +298,11 @@ Success
     # Align history to complete buckets for volume comparison.
     for n in (23,83):
         r=R(n);r['query']=r['query'].replace('TimeGenerated < ago(3h)','TimeGenerated < bin(ago(3h),3h) and TimeGenerated >= bin(ago(14d),3h)+3h',1)
+    # Keep a full day of antecedents even for the oldest request in G(3h).
+    for n in (11,13,14,15,16,17,18,44,48,58):
+        r=R(n)
+        r['query']=r['query'].replace('ago(1d)','ago(27h)')
+        r['period']='P2D'
     # Normalize audit-actor keys and false empty equality in all joins. Baseline
     # tests keep exact token case, and watchlist sample key never produces an alert.
     for r in rules:

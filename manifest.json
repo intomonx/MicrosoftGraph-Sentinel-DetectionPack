@@ -297,7 +297,7 @@
     "tune": "Account disabling and session revocation have different semantics; confirm token type, CAE support, revocation coverage and later account changes.",
     "triage": "Validate target account, revocation scope, Graph TokenIssuedAt, and legitimate policy changes.",
     "confidence": "User target + time + pre-change token issuance; grace-period heuristic",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -352,7 +352,7 @@
     "tune": "Verify GrantMatchMethod and actual granted client SP; TargetResources[1] is used only for typed grant fallback. Approved onboarding can trigger.",
     "triage": "Review target SP, initiating user, granted permissions and workload audit.",
     "confidence": "Client SP/time; fallback typed target needs validation",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -380,7 +380,7 @@
     "tune": "Exempt approved onboarding based on change ticket, not global app name.",
     "triage": "Inspect publisher/owner, consent and target data scopes.",
     "confidence": "Service principal identity/time",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -408,7 +408,7 @@
     "tune": "Validate GrantPermissionText, consent scope and client SP. Tune 100 requests and exclude approved provisioning.",
     "triage": "Verify grant scope and onboarding purpose; inspect file/mail audit.",
     "confidence": "Resolved client SP + parsed grant/time; admin scope inferred from explicit fields",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence",
@@ -439,7 +439,7 @@
     "tune": "Check actual modifiedProperties format; password rotations are expected. Marker is tenant-schema dependent.",
     "triage": "Compare key ID with change ticket, token, and workload operations.",
     "confidence": "Exact key and token where populated",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -468,7 +468,7 @@
     "tune": "Some audit records use Certificate or X509Certificate markers; inspect sample logs and adapt; exclude approved rotations.",
     "triage": "Validate certificate thumbprint, key ID, owner and token activity.",
     "confidence": "Exact key and token where populated",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -496,7 +496,7 @@
     "tune": "This matches SP object IDs only; owner changes targeting application object GUID require an app-object-to-SP inventory mapping.",
     "triage": "Verify actor, added owner and changes in app behavior.",
     "confidence": "Target identity/time",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -1211,7 +1211,7 @@
     "tune": "Guest invitations and collaboration are expected; use guest target and resource sensitivity.",
     "triage": "Verify inviter, external tenant, guest membership and consent.",
     "confidence": "Actor or target identity/time; verify request and audit object",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "InitialAccess"
@@ -1231,12 +1231,12 @@
     "title": "Unexpected user password or credential reset",
     "category": "Privilege escalation and persistence",
     "severity": "High",
-    "logic": "Detect Graph user write/reset with a nearby password audit operation by the same actor.",
+    "logic": "Detect Graph user write/reset with a nearby password audit operation by the same actor. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Self-service password reset and helpdesk activities may be routine.",
+    "tune": "Self-service password reset and helpdesk activities may be routine. A missing target or an unresolvable UPN prevents a match.",
     "triage": "Confirm target account, requestor ticket and subsequent sign-in.",
     "confidence": "Actor or target identity/time; verify request and audit object",
     "period": "P1D",
@@ -1259,13 +1259,13 @@
     "title": "MFA method registration for priority identity",
     "category": "Privilege escalation and persistence",
     "severity": "High",
-    "logic": "Correlate authentication-method write by actor with audit target on priority identity watchlist.",
+    "logic": "Correlate authentication-method write by actor with audit target on priority identity watchlist. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs",
       "Watchlist:MGPriorityIdentities"
     ],
-    "tune": "Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration.",
+    "tune": "Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration. A missing target or an unresolvable UPN prevents a match.",
     "triage": "Validate registered method, actor, target and approval.",
     "confidence": "Actor or target identity/time; verify request and audit object",
     "period": "P1D",
@@ -1288,12 +1288,12 @@
     "title": "Authentication method removed or replaced",
     "category": "Privilege escalation and persistence",
     "severity": "High",
-    "logic": "Correlate Graph authentication-method changes with a nearby successful audit event by actor.",
+    "logic": "Correlate Graph authentication-method changes with a nearby successful audit event by actor. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Legitimate method migrations and helpdesk interventions may be common.",
+    "tune": "Legitimate method migrations and helpdesk interventions may be common. A missing target or an unresolvable UPN prevents a match.",
     "triage": "Inspect old/new authentication method and confirm change was expected.",
     "confidence": "Actor or target identity/time; verify request and audit object",
     "period": "P1D",
@@ -1324,7 +1324,7 @@
     "tune": "Check modifiedProperties old/new Boolean; automated reactivations are expected.",
     "triage": "Confirm identity lifecycle ticket, disablement reason and new authentication.",
     "confidence": "User target, latest state, token issuance/time",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence"
@@ -1512,7 +1512,7 @@
     "title": "Unexpected inbox rule creation or modification",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Detect a successful Graph inbox-rule write. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.",
+    "logic": "Detect successful Graph inbox-rule creation or modification. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
@@ -1606,7 +1606,7 @@
     "tune": "Approved mail applications can send after consent; validate client SP, actual delivery and recipient via Exchange audit/message trace.",
     "triage": "Validate consent, app publisher, mailbox sender, recipients and email trace.",
     "confidence": "Client SP/time + optional token workload context",
-    "period": "P1D",
+    "period": "P2D",
     "freq": "PT30M",
     "tactics": [
       "Persistence",
@@ -1741,7 +1741,7 @@
     "title": "Mass SharePoint or OneDrive content retrieval",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Detect high-volume Graph site/drive API retrieval or enumeration requests (100 per actor/app per hour); optional file access/download audit.",
+    "logic": "Count 100 site or drive reads per actor and app in one hour. Include HTTP 302 only on recognized driveItem content routes. A redirect records a request and cannot prove download completion. Check file audit for access evidence.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
@@ -1797,7 +1797,7 @@
     "title": "Unfamiliar app accesses sensitivity-labelled files",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match successful file API read to token-linked workload audit with a sensitivity label; require app/actor pair absent from file-read history in prior 14 days.",
+    "logic": "Match successful file API read to token-linked workload audit with a sensitivity label; require app/actor pair absent from file-read history in prior 14 days. Include HTTP 302 on driveItem content routes. A redirect alone cannot establish transfer. Verify the file and time with the token-linked audit evidence.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
@@ -1909,7 +1909,7 @@
     "title": "Cross-site collection",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 10 SiteCount in one hour.",
+    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 10 SiteCount in one hour. Include HTTP 302 on driveItem content routes. A redirect alone cannot establish transfer. Verify the file and time with the token-linked audit evidence.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
@@ -1937,7 +1937,7 @@
     "title": "Teams chat or channel message collection",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Detect 50+ Teams message retrieval/list requests per actor/app in an hour; attach token-related Teams audit where recorded.",
+    "logic": "Detect 50+ Teams message reads, including channel and chat getAllMessages requests, per actor/app in an hour; attach token-related Teams audit where recorded.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
@@ -2779,7 +2779,7 @@
     "title": "Risk event, privileged directory change and sensitive Graph access",
     "category": "Cross-tenant, agent and advanced compromise",
     "severity": "High",
-    "logic": "Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. Three distinct stages, not a generic risk alert.",
+    "logic": "Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. The write stage includes selected administrative routes and excludes POST lookups such as getByIds. Verify actual changes in AuditLogs.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AADUserRiskEvents"

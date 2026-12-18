@@ -32,12 +32,12 @@ let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
 | project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
 let PriorityGroups=_GetWatchlist("MGPrivilegedGroups") | project WatchKey=tolower(tostring(SearchKey)) | where isnotempty(WatchKey) and WatchKey!="00000000-0000-0000-0000-000000000000" | distinct WatchKey;
 let Relevant=Changes|where Action has_any ("member","membership") and Action has_any ("add","update","remove")
 | join kind=inner PriorityGroups on $left.TargetId == $right.WatchKey;

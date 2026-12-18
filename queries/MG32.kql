@@ -24,6 +24,6 @@ let G = (Span:timespan) {
 let Recent=G(3h);
 let Success=Recent | where Ok;
 Success
-| where RequestMethod =~ "GET" and (Family == "oauth2permissiongrants")
+| where RequestMethod =~ "GET" and (Path matches regex @"^/((users|serviceprincipals)/[^/]+/|me/)?oauth2permissiongrants(/|$)")
 | summarize Requests=dcount(RequestId), arg_max(TimeGenerated, *) by AadTenantId, ActorKey, AppId, Bucket=bin(TimeGenerated, 30m)
 | where Requests >= 25

@@ -32,16 +32,20 @@ let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
 | project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
 let Relevant = Changes | where Action in~ ("Update Conditional Access policy","Delete Conditional Access policy","Add Conditional Access policy") ;
 Success
-| where IsWrite and Path startswith "/identity/conditionalaccess"
+| where IsWrite and Path matches regex @"^/identity/conditionalaccess/policies(/[^/]+)?/?$"
 | extend GraphActor=tolower(coalesce(UserId,ServicePrincipalId,AppId))
 | join kind=inner Relevant on $left.GraphActor == $right.AuditActor
 | where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= 30
-| summarize arg_min(AuditTime, *) by RequestId
+| extend PolicyId=extract(@"^/identity/conditionalaccess/policies/([^/]+)",1,Path)
+| where (RequestMethod =~ "POST" and isempty(PolicyId) and Action startswith "Add ") or
+    (isnotempty(PolicyId) and PolicyId == TargetId and ((RequestMethod =~ "DELETE" and Action startswith "Delete ") or (RequestMethod =~ "PATCH" and Action startswith "Update ")))
+| extend AuditDistance=abs(datetime_diff("second",TimeGenerated,AuditTime))
+| summarize arg_min(AuditDistance, *) by AadTenantId,RequestId

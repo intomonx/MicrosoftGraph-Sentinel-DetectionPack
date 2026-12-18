@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let EligibleWork = WorkloadAudit | where Operation in~ ("New-InboxRule","Set-InboxRule","UpdateInboxRules");
-let GraphHits = materialize(Success | where IsWrite and IsMail and Path contains "/messagerules");
+let GraphHits = materialize(Success | where RequestMethod in~ ("POST","PATCH") and IsMail and Path matches regex @"/messagerules(/[^/]+)?/?$");
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken

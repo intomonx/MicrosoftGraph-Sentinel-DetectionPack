@@ -24,29 +24,31 @@ let G = (Span:timespan) {
 let Recent=G(3h);
 let Success=Recent | where Ok;
 let CredentialChanges = AuditLogs
-| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| where TimeGenerated >= ago(27h) and (Result =~ "success" or ResultType =~ "Success")
 | where OperationName has_any ("credential","credentials","secrets","certificate","certificates") or OperationName in~ ("Update application","Update service principal")
 | mv-expand T=TargetResources
 | mv-expand M=T.modifiedProperties
 | extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue), PropertyName=tostring(M.displayName)
 | where PropertyName has_any ("KeyDescription","PasswordCredentials","KeyCredentials") or PropertyName contains "credential"
-| where NewValue contains "AsymmetricX509Cert"
-| extend Keys=extract_all(@"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", NewValue)
-| mv-expand K=Keys
-| extend CredKey=tolower(tostring(K))
-| where isnotempty(CredKey) and OldValue !contains CredKey
-| project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType="AsymmetricX509Cert", CredKey;
+| extend Entries=parse_json(NewValue)
+| mv-expand Entry=iff(isnotnull(array_length(Entries)),Entries,pack_array(Entries))
+| extend EntryText=tostring(Entry)
+| where EntryText contains "AsymmetricX509Cert" or EntryText contains "X509Certificate"
+| extend CredKey=tolower(coalesce(tostring(Entry.keyId),tostring(Entry.KeyId),extract(@"(?i)KeyIdentifier *= *([0-9a-f-]{36})",1,EntryText)))
+| where isnotnull(toguid(CredKey)) and OldValue !contains CredKey
+| project ChangeTime=coalesce(ActivityDateTime,TimeGenerated), ChangeId=Id, CredentialType="AsymmetricX509Cert", CredKey;
 let TokenCreds = AADServicePrincipalSignInLogs
-| where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)
+| where TimeGenerated >= ago(27h) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)
 | where ResultType in~ ("0","Success")
-| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName
+| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=coalesce(CreatedDateTime,TimeGenerated), AuthSP=ServicePrincipalId, AuthApp=AppId, ServicePrincipalName
 | join kind=inner CredentialChanges on CredKey
 | where AuthTime between (ChangeTime .. ChangeTime + 1d);
 let Hits = materialize(
 Success
 | where isnotempty(SignInActivityId)
 | join kind=inner TokenCreds on $left.SignInActivityId == $right.AuthToken
-| where TimeGenerated >= AuthTime - 5m
+| where TimeGenerated between (AuthTime - 5m .. ChangeTime + 1d)
+| where (isempty(AuthSP) or isempty(ServicePrincipalId) or AuthSP =~ ServicePrincipalId) and (isempty(AuthApp) or isempty(AppId) or AuthApp =~ AppId)
 | summarize arg_max(ChangeTime,*) by RequestId
 );
 let CorrelationAuth = union isfuzzy=true

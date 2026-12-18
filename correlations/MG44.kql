@@ -24,7 +24,7 @@ let G = (Span:timespan) {
 let Recent=G(3h);
 let Success=Recent | where Ok;
 let Changes = AuditLogs
-| where TimeGenerated >= ago(1d)
+| where TimeGenerated >= ago(27h)
 | where Result =~ "success" or ResultType =~ "Success"
 | mv-expand Target = TargetResources
 | extend AuditUser=tostring(InitiatedBy.user.id),
@@ -32,12 +32,12 @@ let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
 | project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
 let Relevant = Changes | where Action in~ ("Invite external user","Invite user","Redeem external user invite") | where TargetType =~ "User" | where isnotempty(TargetId);
 let Hits = materialize(
 Success

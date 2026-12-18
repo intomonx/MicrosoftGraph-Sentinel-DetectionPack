@@ -75,7 +75,7 @@ class Review(unittest.TestCase):
                 self.assertEqual(prop['incidentConfiguration']['groupingConfiguration']['enabled'],False)
                 # KQL explicit lookbacks must not exceed deployment queryPeriod.
                 # G() and ago() literal windows are inspected; dynamic function spans excluded.
-                periods={'PT3H':180,'P1D':1440,'P7D':10080,'P14D':20160}
+                periods={'PT3H':180,'P1D':1440,'P2D':2880,'P7D':10080,'P14D':20160}
                 unit={'m':1,'h':60,'d':1440}
                 lookbacks=[int(x)*unit[y] for x,y in re.findall(r'\b(?:ago|G)\(\s*(\d+)([mhd])\s*\)',q)]
                 self.assertTrue(all(x<=periods[r['period']] for x in lookbacks),(r['id'],lookbacks,r['period']))

@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let EligibleWork = WorkloadAudit | where Operation in~ ("MemberAdded","MemberRemoved","MemberRoleChanged","AppInstalled","AppUninstalled","AppUpgraded");
-let GraphHits = materialize(Success | where IsWrite and IsTeams and (Path contains "/members" or Path contains "/installedapps"));
+let GraphHits = materialize(Success | where IsWrite and Path matches regex @"^/((teams/[^/]+(/channels/[^/]+)?|chats/[^/]+)/(members|installedapps)|(users/[^/]+|me)/teamwork/installedapps)(/|$)");
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken

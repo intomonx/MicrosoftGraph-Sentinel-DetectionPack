@@ -25,7 +25,7 @@ let Recent=G(3h);
 let Success=Recent | where Ok;
 let Hits = materialize(
 Success
-| where RequestMethod =~ "GET" and (Family == "serviceprincipals" and Path !contains "/approleassignments")
+| where RequestMethod =~ "GET" and (Family == "serviceprincipals" and Path !contains "/approleassignments" and Path !contains "/approleassignedto" and Path !contains "/oauth2permissiongrants")
 | summarize Requests=dcount(RequestId), arg_max(TimeGenerated, *) by AadTenantId, ActorKey, AppId, Bucket=bin(TimeGenerated, 30m)
 | where Requests >= 50
 );

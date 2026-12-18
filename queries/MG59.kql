@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let EligibleWork = WorkloadAudit | where Operation in~ ("Move","MoveToDeletedItems","SoftDelete","HardDelete");
-let GraphHits = materialize(Success | where IsMail and ((RequestMethod =~ "DELETE" and Path contains "/messages") or (RequestMethod =~ "POST" and Path contains "/move")));
+let GraphHits = materialize(Success | where IsMail and ((RequestMethod =~ "DELETE" and Path matches regex @"/messages/[^/]+/?$") or (RequestMethod =~ "POST" and Path matches regex @"/messages/[^/]+/(move|permanentdelete)/?$")));
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken

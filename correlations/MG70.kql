@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let EligibleWork = WorkloadAudit | where Operation in~ ("MessageRead","MessagesListed","ChatRetrieved","MessageHostedContentRead");
-let GraphHits = materialize(Success | where RequestMethod =~ "GET" and IsTeams and Path contains "/messages");
+let GraphHits = materialize(Success | where RequestMethod =~ "GET" and IsTeams and Path matches regex @"/(messages|getallmessages)(/|$)");
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken

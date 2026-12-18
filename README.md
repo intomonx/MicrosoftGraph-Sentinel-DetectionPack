@@ -1,6 +1,6 @@
 # Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 2.0.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 2.1.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
 > Status: **engineering candidates, disabled by default**. This pack implements 100 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 100 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
@@ -137,7 +137,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 
 **Common authentication enrichment:** each correlation file joins the representative Graph row's case-sensitive `SignInActivityId` to the native sign-in token. Unmatched Graph rows are retained and labelled. See [the shared enrichment KQL](#a-shared-authentication-enrichment-used-in-every-per-rule-correlation-file). Optional auth enrichment requires at least one Entra sign-in source; `Watchlist:` marks tenant-configured data, not a log table.
 
-**Duplicate data versus complementary signals:** the 100 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 85 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
+**Duplicate data versus complementary signals:** the 100 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 100 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
 
 ### Identity and token abuse
 
@@ -266,7 +266,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg11"></a>
 #### MG11 — Pre-revocation token accesses Graph after grace period
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1078 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** User target + time + pre-change token issuance; grace-period heuristic.
@@ -294,7 +294,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg13"></a>
 #### MG13 — New OAuth consent followed by sensitive Graph access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Client SP/time; fallback typed target needs validation.
@@ -306,7 +306,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg14"></a>
 #### MG14 — New service principal accesses data
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1136 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Service principal identity/time.
@@ -318,7 +318,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg15"></a>
 #### MG15 — Admin consent followed by high-volume data access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence, Collection; T1098, T1213 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Resolved client SP + parsed grant/time; admin scope inferred from explicit fields.
@@ -330,7 +330,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg16"></a>
 #### MG16 — New application secret used for Graph access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs), [AADServicePrincipalSignInLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadserviceprincipalsigninlogs).
 - **Evidence and correlation confidence:** Exact key and token where populated.
@@ -342,7 +342,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg17"></a>
 #### MG17 — New application certificate used for Graph access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs), [AADServicePrincipalSignInLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadserviceprincipalsigninlogs).
 - **Evidence and correlation confidence:** Exact key and token where populated.
@@ -354,7 +354,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg18"></a>
 #### MG18 — Service principal owner change followed by data access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Target identity/time.
@@ -674,7 +674,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg44"></a>
 #### MG44 — Guest invitation followed by sensitive resource access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** InitialAccess; T1078 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Actor or target identity/time; verify request and audit object.
@@ -690,8 +690,8 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Actor or target identity/time; verify request and audit object.
-- **Detection rationale:** Detect Graph user write/reset with a nearby password audit operation by the same actor.
-- **Tuning / false positives / coverage:** Self-service password reset and helpdesk activities may be routine.
+- **Detection rationale:** Detect Graph user write/reset with a nearby password audit operation by the same actor. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.
+- **Tuning / false positives / coverage:** Self-service password reset and helpdesk activities may be routine. A missing target or an unresolvable UPN prevents a match.
 - **Analyst investigation:** Confirm target account, requestor ticket and subsequent sign-in.
 - **Files:** [ARM JSON](templates/MG45.json) · [Detection KQL](queries/MG45.kql) · [Native authentication correlation KQL](correlations/MG45.kql).
 
@@ -702,8 +702,8 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs), `Watchlist:MGPriorityIdentities`.
 - **Evidence and correlation confidence:** Actor or target identity/time; verify request and audit object.
-- **Detection rationale:** Correlate authentication-method write by actor with audit target on priority identity watchlist.
-- **Tuning / false positives / coverage:** Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration.
+- **Detection rationale:** Correlate authentication-method write by actor with audit target on priority identity watchlist. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.
+- **Tuning / false positives / coverage:** Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration. A missing target or an unresolvable UPN prevents a match.
 - **Analyst investigation:** Validate registered method, actor, target and approval.
 - **Files:** [ARM JSON](templates/MG46.json) · [Detection KQL](queries/MG46.kql) · [Native authentication correlation KQL](correlations/MG46.kql).
 
@@ -714,15 +714,15 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Persistence; T1556 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** Actor or target identity/time; verify request and audit object.
-- **Detection rationale:** Correlate Graph authentication-method changes with a nearby successful audit event by actor.
-- **Tuning / false positives / coverage:** Legitimate method migrations and helpdesk interventions may be common.
+- **Detection rationale:** Correlate Graph authentication-method changes with a nearby successful audit event by actor. Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.
+- **Tuning / false positives / coverage:** Legitimate method migrations and helpdesk interventions may be common. A missing target or an unresolvable UPN prevents a match.
 - **Analyst investigation:** Inspect old/new authentication method and confirm change was expected.
 - **Files:** [ARM JSON](templates/MG47.json) · [Detection KQL](queries/MG47.kql) · [Native authentication correlation KQL](correlations/MG47.kql).
 
 <a id="mg48"></a>
 #### MG48 — Re-enabled user performs Graph access
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence; T1098 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
 - **Evidence and correlation confidence:** User target, latest state, token issuance/time.
@@ -814,7 +814,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Collection; T1114 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Graph request signal; exact token workload enrichment when present.
-- **Detection rationale:** Detect a successful Graph inbox-rule write. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.
+- **Detection rationale:** Detect successful Graph inbox-rule creation or modification. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.
 - **Tuning / false positives / coverage:** Rule synchronization and user mail organization are normal; check forwarding or deletion actions.
 - **Analyst investigation:** Inspect workload parameters and exact new rule actions; verify user intent.
 - **Files:** [ARM JSON](templates/MG55.json) · [Detection KQL](queries/MG55.kql) · [Native authentication correlation KQL](correlations/MG55.kql).
@@ -846,7 +846,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 <a id="mg58"></a>
 #### MG58 — Suspicious OAuth consent followed by sending email
 
-- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **Severity / schedule:** High | frequency `PT30M` | query period `P2D` | disabled by default.
 - **ATT&CK:** Persistence, InitialAccess; T1098, T1566 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Client SP/time + optional token workload context.
@@ -914,7 +914,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Collection; T1530 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Graph request signal; exact token workload enrichment when present.
-- **Detection rationale:** Detect high-volume Graph site/drive API retrieval or enumeration requests (100 per actor/app per hour); optional file access/download audit.
+- **Detection rationale:** Count 100 site or drive reads per actor and app in one hour. Include HTTP 302 only on recognized driveItem content routes. A redirect records a request and cannot prove download completion. Check file audit for access evidence.
 - **Tuning / false positives / coverage:** Sync, indexing and backup tools may be high volume.
 - **Analyst investigation:** Validate actual file access/download records, app identity and data owner.
 - **Files:** [ARM JSON](templates/MG63.json) · [Detection KQL](queries/MG63.kql) · [Native authentication correlation KQL](correlations/MG63.kql).
@@ -938,7 +938,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Collection; T1530 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Exact token; workload association, not exact file/transaction.
-- **Detection rationale:** Match successful file API read to token-linked workload audit with a sensitivity label; require app/actor pair absent from file-read history in prior 14 days.
+- **Detection rationale:** Match successful file API read to token-linked workload audit with a sensitivity label; require app/actor pair absent from file-read history in prior 14 days. Include HTTP 302 on driveItem content routes. A redirect alone cannot establish transfer. Verify the file and time with the token-linked audit evidence.
 - **Tuning / false positives / coverage:** Any nonempty label is broad; filter high-sensitivity label IDs. New integrations and stale baselines can trigger. Validate app and identity ownership.
 - **Analyst investigation:** Validate label, file owner and app business purpose.
 - **Files:** [ARM JSON](templates/MG65.json) · [Detection KQL](queries/MG65.kql) · [Native authentication correlation KQL](correlations/MG65.kql).
@@ -986,7 +986,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Collection; T1530 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Exact token; workload association, not exact file/transaction.
-- **Detection rationale:** Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 10 SiteCount in one hour.
+- **Detection rationale:** Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 10 SiteCount in one hour. Include HTTP 302 on driveItem content routes. A redirect alone cannot establish transfer. Verify the file and time with the token-linked audit evidence.
 - **Tuning / false positives / coverage:** DLP, search, compliance and backup integrations may span many sites.
 - **Analyst investigation:** Inspect site set, labels and app authorization; audit token is broader than one request.
 - **Files:** [ARM JSON](templates/MG69.json) · [Detection KQL](queries/MG69.kql) · [Native authentication correlation KQL](correlations/MG69.kql).
@@ -998,7 +998,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** Collection; T1213 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [OfficeActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/officeactivity).
 - **Evidence and correlation confidence:** Graph request signal; exact token workload enrichment when present.
-- **Detection rationale:** Detect 50+ Teams message retrieval/list requests per actor/app in an hour; attach token-related Teams audit where recorded.
+- **Detection rationale:** Detect 50+ Teams message reads, including channel and chat getAllMessages requests, per actor/app in an hour; attach token-related Teams audit where recorded.
 - **Tuning / false positives / coverage:** Teams audit operation coverage varies; verify event names in your tenant. API reads are primary evidence.
 - **Analyst investigation:** Review target chat/channel IDs and the associated Teams audit if available.
 - **Files:** [ARM JSON](templates/MG70.json) · [Detection KQL](queries/MG70.kql) · [Native authentication correlation KQL](correlations/MG70.kql).
@@ -1366,7 +1366,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **ATT&CK:** PrivilegeEscalation, Collection; T1078, T1213 (indicative).
 - **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AADUserRiskEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aaduserriskevents).
 - **Evidence and correlation confidence:** Same user, tenant of both Graph requests and three-stage time sequence; risk event identity match.
-- **Detection rationale:** Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. Three distinct stages, not a generic risk alert.
+- **Detection rationale:** Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. The write stage includes selected administrative routes and excludes POST lookups such as getByIds. Verify actual changes in AuditLogs.
 - **Tuning / false positives / coverage:** Risk source does not carry resource tenant ID; enforce single tenant. Risk events can be delayed; service operators may act legitimately.
 - **Analyst investigation:** Inspect risk type, privileged mutation target, separate sensitive request and token evidence; do not infer causality from chronology alone.
 - **Files:** [ARM JSON](templates/MG100.json) · [Detection KQL](queries/MG100.kql) · [Native authentication correlation KQL](correlations/MG100.kql).

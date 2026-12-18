@@ -26,6 +26,13 @@ var symbols = names.Select(name => {
     return new TableSymbol(name, cols);
 }).ToArray();
 var globals = GlobalState.Default.WithDatabase(new DatabaseSymbol("GraphPack", symbols));
+// Prove that both a broken pipeline and an unresolved column fail this gate.
+foreach (var invalid in new[]{"MicrosoftGraphActivityLogs | where (", "MicrosoftGraphActivityLogs | project MissingGraphColumn123"}) {
+    if (!KustoCode.ParseAndAnalyze(invalid,globals).GetDiagnostics()
+        .Any(d => string.Equals(d.Severity,"Error",StringComparison.OrdinalIgnoreCase)))
+        throw new Exception("Negative control accepted: " + invalid);
+}
+Console.WriteLine("Negative controls passed for syntax and missing column.");
 var failures = 0;
 var checkedCount = 0;
 var diagnostics = new HashSet<string>();

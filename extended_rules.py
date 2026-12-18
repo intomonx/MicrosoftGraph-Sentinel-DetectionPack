@@ -213,7 +213,7 @@ Success
         tune='Verify Microsoft AppId and deployment cloud; authorized administration can be extensive. Logs do not include prompts, intent or tool arguments.',
         triage='Confirm operator, tool authorization, actual API requests and change ticket.',tactics=('Collection','PrivilegeEscalation'),tech=('T1213',))
     add(100,'Risk event, privileged directory change and sensitive Graph access',
-        'Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. Three distinct stages, not a generic risk alert.',
+        'Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. The write stage includes selected administrative routes and excludes POST lookups such as getByIds. Verify actual changes in AuditLogs.',
         r'''let RiskEvents=AADUserRiskEvents
 | where TimeGenerated>=ago(7d) and isnotempty(Id)
 | summarize arg_max(LastUpdatedDateTime,*) by Id
@@ -221,7 +221,9 @@ Success
 | project RiskUser=tolower(UserId),RiskTime=ActivityDateTime,RiskId=Id,RiskType=RiskEventType;
 let PriorWrite=G(1d)
 | where Ok and IsWrite and isnotempty(UserId)
-| where Family in ("applications","serviceprincipals","rolemanagement","identity","policies")
+| where (RequestMethod in~ ("PATCH","PUT","DELETE") and Family in ("applications","serviceprincipals","rolemanagement","policies")) or
+    (RequestMethod =~ "POST" and Path matches regex @"^/((applications|serviceprincipals)(/[^/]+/(addpassword|addkey|owners/[$]ref|approleassignedto|approleassignments))?|rolemanagement/directory/(roleassignments|roleassignmentschedulerequests|roleeligibilityschedulerequests)|policies/[^/]+)/?$") or
+    Path matches regex @"^/identity/conditionalaccess/policies(/[^/]+)?/?$"
 | extend UserKey=tolower(UserId)
 | project AadTenantId,UserKey,WriteTime=TimeGenerated,WriteId=RequestId,WriteApp=AppId
 | join kind=inner RiskEvents on $left.UserKey==$right.RiskUser

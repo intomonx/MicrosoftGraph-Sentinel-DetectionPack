@@ -38,11 +38,11 @@ let WorkloadAudit = OfficeActivity
           WorkTargetType=TargetUserOrGroupType, WorkTargetName=TargetUserOrGroupName,
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
-let KnownFileApps = G(14d) | where Ok and TimeGenerated < ago(3h) and RequestMethod =~ "GET" and IsFiles | distinct AadTenantId, ActorKey, AppId;
+let KnownFileApps = G(14d) | where TimeGenerated < ago(3h) and RequestMethod =~ "GET" and ((Ok and IsFiles) or (ResponseStatusCode == 302 and Path matches regex @"^/((drives/[^/]+|drive|(me|users/[^/]+|groups/[^/]+|sites/[^/]+)/drive)/(items/[^/]+|root:/.+:)|shares/[^/]+/driveitem)/content/?$")) | distinct AadTenantId, ActorKey, AppId;
 let Relevant = WorkloadAudit | where Operation in~ ("FileAccessed","FileDownloaded","FileSyncDownloadedFull") | where isnotempty(WorkLabel);
 let Hits = materialize(
-Success
-| where RequestMethod =~ "GET" and IsFiles
+Recent
+| where RequestMethod =~ "GET" and ((Ok and IsFiles) or (ResponseStatusCode == 302 and Path matches regex @"^/((drives/[^/]+|drive|(me|users/[^/]+|groups/[^/]+|sites/[^/]+)/drive)/(items/[^/]+|root:/.+:)|shares/[^/]+/driveitem)/content/?$"))
 | join kind=leftanti KnownFileApps on AadTenantId, ActorKey, AppId
 | where isnotempty(SignInActivityId)
 | join kind=inner Relevant on $left.SignInActivityId == $right.WorkToken

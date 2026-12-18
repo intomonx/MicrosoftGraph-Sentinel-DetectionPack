@@ -32,20 +32,23 @@ let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
 | project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
-let Relevant = Changes | where Action has_any ("delete","remove","update","change") and Action has_any ("authentication","security info","method") ;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
+let Relevant = Changes | where Action has_any ("delete","deleted","remove","removed","update","updated","change","changed") and (Action has_any ("authentication","method") or Action contains "security info") ;
 let Hits = materialize(
 Success
-| where IsWrite and (Path matches regex @"^/(users/[^/]+|me)/authentication(/|$)")
+| where RequestMethod in~ ("DELETE","PATCH","PUT") and (Path matches regex @"^/(users/[^/]+|me)/authentication(/|$)") and Path !contains "/passwordmethods"
 | extend GraphActor=tolower(coalesce(UserId,ServicePrincipalId,AppId))
 | join kind=inner Relevant on $left.GraphActor == $right.AuditActor
 | where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= 30
-| summarize arg_min(AuditTime, *) by RequestId
+| extend GraphUserTarget=tolower(iff(Path startswith "/me/",UserId,url_decode(TargetUser)))
+| where TargetType =~ "User" and isnotempty(GraphUserTarget) and (GraphUserTarget == TargetId or GraphUserTarget == TargetUPN)
+| extend AuditDistance=abs(datetime_diff("second",TimeGenerated,AuditTime))
+| summarize arg_min(AuditDistance, *) by AadTenantId,RequestId
 );
 let CorrelationAuth = union isfuzzy=true
     SigninLogs, AADNonInteractiveUserSignInLogs,

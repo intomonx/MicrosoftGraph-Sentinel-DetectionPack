@@ -30,7 +30,9 @@ let RiskEvents=AADUserRiskEvents
 | project RiskUser=tolower(UserId),RiskTime=ActivityDateTime,RiskId=Id,RiskType=RiskEventType;
 let PriorWrite=G(1d)
 | where Ok and IsWrite and isnotempty(UserId)
-| where Family in ("applications","serviceprincipals","rolemanagement","identity","policies")
+| where (RequestMethod in~ ("PATCH","PUT","DELETE") and Family in ("applications","serviceprincipals","rolemanagement","policies")) or
+    (RequestMethod =~ "POST" and Path matches regex @"^/((applications|serviceprincipals)(/[^/]+/(addpassword|addkey|owners/[$]ref|approleassignedto|approleassignments))?|rolemanagement/directory/(roleassignments|roleassignmentschedulerequests|roleeligibilityschedulerequests)|policies/[^/]+)/?$") or
+    Path matches regex @"^/identity/conditionalaccess/policies(/[^/]+)?/?$"
 | extend UserKey=tolower(UserId)
 | project AadTenantId,UserKey,WriteTime=TimeGenerated,WriteId=RequestId,WriteApp=AppId
 | join kind=inner RiskEvents on $left.UserKey==$right.RiskUser

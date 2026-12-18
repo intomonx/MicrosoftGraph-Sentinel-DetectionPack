@@ -47,12 +47,12 @@ AUDIT=r'''let Changes = AuditLogs
          AuditApp=tostring(InitiatedBy.app.appId),
          TargetId=tolower(tostring(Target.id)),
          TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
+         TargetName=tostring(Target.displayName), TargetUPN=tolower(tostring(Target.userPrincipalName)),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
 | extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)
 | project AuditTime=TimeGenerated, AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
+          TargetName, TargetUPN, Modified, ChangedProperties, Action=OperationName;
 '''
 OFFICE=r'''let WorkloadAudit = OfficeActivity
 | where TimeGenerated >= ago(1d)
@@ -92,14 +92,15 @@ def countq(filt,threshold,window='30m',group='AadTenantId, ActorKey, AppId',meas
 | where {filt}
 | summarize {name}={measure}, arg_max(TimeGenerated, *) by {group}, Bucket=bin(TimeGenerated, {window})
 | where {name} >= {threshold}'''
-def audit_actor(filt,act,more='',window='30m'):
+def audit_actor(filt,act,more='',window='30m',target=''):
     return f'''let Relevant = Changes | where {act} {more};
 Success
 | where {filt}
 | extend GraphActor=coalesce(UserId,ServicePrincipalId,AppId)
 | join kind=inner Relevant on $left.GraphActor == $right.AuditActor
-| where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= {int(window[:-1])}
-| summarize arg_min(AuditTime, *) by RequestId'''
+| where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= {int(window[:-1])}{target}
+| extend AuditDistance=abs(datetime_diff("second",TimeGenerated,AuditTime))
+| summarize arg_min(AuditDistance, *) by AadTenantId,RequestId'''
 def audit_target(filt,act,more='',minutes=1440):
     return f'''let Relevant = Changes | where {act} {more} | where isnotempty(TargetId);
 Success
@@ -255,27 +256,31 @@ sp_target(SENS,CONSENT,'| where Modified contains "AllPrincipals" or Modified ma
 | summarize Requests=dcount(RequestId), Bytes=sum(ResponseSizeBytes), arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,AppId,AuditId
 | where Requests >= 100''','AuditLogs','Inspect modifiedProperties for actual admin consent (boolean true, not just field presence); require expected client SP mapping. Tune 100 requests.','Verify grant scope and onboarding purpose; inspect file/mail audit.','Target identity/time heuristic; admin consent needs confirmation','P1D',extra=AUDIT,tactics=['Persistence','Collection'],tech=['T1098','T1213'])
 def cred(kind):
+    match = ('EntryText contains "Password" or PropertyName =~ "PasswordCredentials"' if kind=='Password'
+             else 'EntryText contains "AsymmetricX509Cert" or EntryText contains "X509Certificate"')
     return f'''let CredentialChanges = AuditLogs
 | where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
 | where OperationName has_any ("credential","credentials","secrets","certificate","certificates") or OperationName in~ ("Update application","Update service principal")
 | mv-expand T=TargetResources
 | mv-expand M=T.modifiedProperties
 | extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue)
-| where NewValue contains "{kind}"
-| extend Keys=extract_all(@"(?i)([0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}})", NewValue)
-| mv-expand K=Keys
-| extend CredKey=tolower(tostring(K))
-| where isnotempty(CredKey) and OldValue !contains CredKey
-| project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType="{kind}", CredKey;
+| extend Entries=parse_json(NewValue)
+| mv-expand Entry=iff(isnotnull(array_length(Entries)),Entries,pack_array(Entries))
+| extend EntryText=tostring(Entry)
+| where {match}
+| extend CredKey=tolower(coalesce(tostring(Entry.keyId),tostring(Entry.KeyId),extract(@"(?i)KeyIdentifier *= *([0-9a-f-]{{36}})",1,EntryText)))
+| where isnotnull(toguid(CredKey)) and OldValue !contains CredKey
+| project ChangeTime=coalesce(ActivityDateTime,TimeGenerated), ChangeId=Id, CredentialType="{kind}", CredKey;
 let TokenCreds = AADServicePrincipalSignInLogs
 | where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)
-| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName
+| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=coalesce(CreatedDateTime,TimeGenerated), AuthSP=ServicePrincipalId, AuthApp=AppId, ServicePrincipalName
 | join kind=inner CredentialChanges on CredKey
 | where AuthTime between (ChangeTime .. ChangeTime + 1d);
 Success
 | where isnotempty(SignInActivityId)
 | join kind=inner TokenCreds on $left.SignInActivityId == $right.AuthToken
-| where TimeGenerated >= AuthTime - 5m
+| where TimeGenerated between (AuthTime - 5m .. ChangeTime + 1d)
+| where (isempty(AuthSP) or isempty(ServicePrincipalId) or AuthSP =~ ServicePrincipalId) and (isempty(AuthApp) or isempty(AppId) or AuthApp =~ AppId)
 | summarize arg_max(ChangeTime,*) by RequestId'''
 R(16,'New application secret used for Graph access','High','Extract new credential key GUIDs from successful Entra audit changes with password/secret markers; match the sign-in credential key, then exact Graph token.',cred('Password'),'AuditLogs;AADServicePrincipalSignInLogs','Check actual modifiedProperties format; password rotations are expected. Marker is tenant-schema dependent.','Compare key ID with change ticket, token, and workload operations.','Exact key and token where populated','P1D',extra='',tactics=['Persistence'],tech=['T1098'])
 R(17,'New application certificate used for Graph access','High','Match newly added certificate key GUIDs in Entra audit changes to workload sign-in key ID and Graph token.',cred('AsymmetricX509Cert'),'AuditLogs;AADServicePrincipalSignInLogs','Some audit records use Certificate or X509Certificate markers; inspect sample logs and adapt; exclude approved rotations.','Validate certificate thumbprint, key ID, owner and token activity.','Exact key and token where populated','P1D',tactics=['Persistence'],tech=['T1098'])
@@ -367,8 +372,8 @@ disc=[
 (28,'Mass group enumeration','Family == "groups" and Path !contains "/drive" and Path !contains "/conversations"',60,'Group provisioning and membership sync often generate this pattern.','Review group types, privileged group targets and sign-in context.','T1069'),
 (29,'Directory role enumeration','Family in ("directoryroles","rolemanagement")',30,'Privileged access reviews and governance jobs may be normal.','Check role discovery by new or unexpected app; investigate subsequent privileged changes.','T1069'),
 (30,'Application registration discovery','Family == "applications"',50,'Application inventory and registration review tools may be expected.','Review app ownership and whether credential or permission changes follow.','T1526'),
-(31,'Service principal discovery','Family == "serviceprincipals" and Path !contains "/approleassignments"',50,'Inventory and Cloud Security Posture Management can be noisy.','Identify target service principals and subsequent credential changes.','T1526'),
-(32,'OAuth grant enumeration','Family == "oauth2permissiongrants"',25,'Consent review automation may enumerate grants.','Review app identity and whether new grant operations follow.','T1526'),
+(31,'Service principal discovery','Family == "serviceprincipals" and Path !contains "/approleassignments" and Path !contains "/approleassignedto" and Path !contains "/oauth2permissiongrants"',50,'Inventory and Cloud Security Posture Management can be noisy.','Identify target service principals and subsequent credential changes.','T1526'),
+(32,'OAuth grant enumeration','Path matches regex @"^/((users|serviceprincipals)/[^/]+/|me/)?oauth2permissiongrants(/|$)"',25,'Consent review automation may enumerate grants.','Review app identity and whether new grant operations follow.','T1526'),
 (33,'Application role assignment enumeration','Path matches regex @"(^|/)approleassign(edto|ments)(/|$)"',25,'Access reviews and permission inventory jobs may legitimately enumerate role bindings.','Inspect targeted client/resource identities and actor permissions.','T1069'),
 (34,'Conditional Access policy discovery','Path startswith "/identity/conditionalaccess"',20,'Security posture scanners and admins may inspect policies.','Determine whether policy reads precede changes or risky access.','T1087'),
 (35,'Managed or directory device enumeration','Family in ("devices","devicemanagement")',70,'Device inventory or Intune management tools may be noisy.','Verify caller and compare managed device/device inventory.','T1018'),
@@ -389,14 +394,14 @@ R(38,'Multiple directory resource families enumerated','High','Detect five or mo
 ROLE='(Path startswith "/directoryroles" or Path startswith "/rolemanagement/directory")'
 AUTH='Path matches regex @"^/(users/[^/]+|me)/authentication(/|$)"'
 ACTIONS=[
-(39,'Privileged directory role assignment','High',f'IsWrite and {ROLE}','Action has "role" and Action has_any ("Add","Assign")','Directory role change by a Graph actor, audit action within 30 minutes.','Validate exact role ID and target principal; exclude approved PIM assignments.','Inspect target role, actor privilege, PIM request and access after assignment.','PrivilegeEscalation','T1098'),
+(39,'Privileged directory role assignment','High','RequestMethod =~ "POST" and Path matches regex @"^/(rolemanagement/directory/roleassignments|directoryroles/[^/]+/members/[$]ref)/?$"','Action startswith "Add member to role" or Action =~ "Add scoped member to role"','Directory role change by a Graph actor, audit action within 30 minutes.','Validate exact role ID and target principal; exclude approved PIM assignments.','Inspect target role, actor privilege, PIM request and access after assignment.','PrivilegeEscalation','T1098'),
 (41,'Unexpected PIM eligibility or activation','High',f'IsWrite and {ROLE}','Action has_any ("eligible","eligibility","activation","activate","PIM") and Action has "role"','Identify PIM role request and audit eligibility or activation operation by actor.','Approved PIM workflows and emergency access are expected.','Check approval, justification, role scope and subsequent API activity.','PrivilegeEscalation','T1098'),
 (42,'High-impact app permission grant','High','IsWrite and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")',CONSENT,'Correlate Graph write to audit permission grant; flag all as candidate high-impact until permission ID is resolved.','Resolve granted app role/scope in Modified and resource inventory; allow approved integrations.','Confirm permission scope and target service principal; inspect subsequent use.','PrivilegeEscalation','T1098'),
 (43,'Unexpected user account creation','High','RequestMethod =~ "POST" and Path in ("/users","/users/")','Action in~ ("Add user","Create User")','Confirm a Graph user creation request with a nearby audit event by the same actor.','Allow approved identity lifecycle/provisioning jobs (with ticket and owner).','Verify new user, source IP, license, role and sign-in history.','Persistence','T1136'),
 (44,'Guest invitation followed by sensitive resource access','High',SENS,'Action has "invite" or Action has "invitation"','Correlate guest invitation target to subsequent successful sensitive access by that user in 24 hours.','Guest invitations and collaboration are expected; use guest target and resource sensitivity.','Verify inviter, external tenant, guest membership and consent.','InitialAccess','T1078'),
-(45,'Unexpected user password or credential reset','High','IsWrite and (Path contains "/resetpassword" or Family == "users")','Action has "password" and Action has_any ("reset","change","update")','Detect Graph user write/reset with a nearby password audit operation by the same actor.','Self-service password reset and helpdesk activities may be routine.','Confirm target account, requestor ticket and subsequent sign-in.','Persistence','T1098'),
-(46,'MFA method registration for priority identity','High',f'IsWrite and ({AUTH})','Action has_any ("register","add","update") and Action has_any ("authentication","security info","method")','Correlate authentication-method write by actor with audit target on priority identity watchlist.','Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration.','Validate registered method, actor, target and approval.','Persistence','T1098'),
-(47,'Authentication method removed or replaced','High',f'IsWrite and ({AUTH})','Action has_any ("delete","remove","update","change") and Action has_any ("authentication","security info","method")','Correlate Graph authentication-method changes with a nearby successful audit event by actor.','Legitimate method migrations and helpdesk interventions may be common.','Inspect old/new authentication method and confirm change was expected.','Persistence','T1556'),
+(45,'Unexpected user password or credential reset','High','(RequestMethod =~ "PATCH" and Path matches regex @"^/users/[^/]+/?$") or (RequestMethod =~ "POST" and Path matches regex @"^/(me|users/[^/]+)/(changepassword|authentication/(passwordmethods|methods)/[^/]+/resetpassword)/?$")','Action has "password" and Action has_any ("reset","change","update")','Detect Graph user write/reset with a nearby password audit operation by the same actor.','Self-service password reset and helpdesk activities may be routine.','Confirm target account, requestor ticket and subsequent sign-in.','Persistence','T1098'),
+(46,'MFA method registration for priority identity','High',f'RequestMethod in~ ("POST","PATCH","PUT") and ({AUTH}) and Path !contains "/passwordmethods" and Path !endswith "/resetpassword"','Action has_any ("register","registered","add","added","update","updated") and (Action has_any ("authentication","method") or Action contains "security info")','Correlate authentication-method write by actor with audit target on priority identity watchlist.','Seed priority identity IDs; distinguish normal enrollment and admin-assisted registration.','Validate registered method, actor, target and approval.','Persistence','T1098'),
+(47,'Authentication method removed or replaced','High',f'RequestMethod in~ ("DELETE","PATCH","PUT") and ({AUTH}) and Path !contains "/passwordmethods"','Action has_any ("delete","deleted","remove","removed","update","updated","change","changed") and (Action has_any ("authentication","method") or Action contains "security info")','Correlate Graph authentication-method changes with a nearby successful audit event by actor.','Legitimate method migrations and helpdesk interventions may be common.','Inspect old/new authentication method and confirm change was expected.','Persistence','T1556'),
 (48,'Re-enabled user performs Graph access','High','isnotempty(UserId)','Action contains "Enable account" or (Action =~ "Update user" and Modified contains "AccountEnabled" and Modified contains "true")','Match re-enable audit target to succeeding Graph activity for that user.','Check modifiedProperties old/new Boolean; automated reactivations are expected.','Confirm identity lifecycle ticket, disablement reason and new authentication.','Persistence','T1098'),
 (49,'Federated identity credential changed','High','IsWrite and Path contains "/federatedidentitycredentials"','Action has_any ("federated","federation","credential","credentials") or Action =~ "Update application"','Detect Graph federated credential write with adjacent directory audit actor change.','Approved workload federation onboarding, deployment and rotation may be normal.','Inspect target app, issuer/subject/audience and authorized pipeline.','Persistence','T1098'),
 (50,'Application redirect or federation settings changed','High','IsWrite and (Family=="applications" or Path contains "/federationconfiguration")','Action has "application" or Action has "federation"','Graph write correlated with audit property names for redirect URIs or federation settings.','Require actual changed values; expected app registration updates may be frequent.','Inspect old/new redirect locations or federation settings and verify ownership.','Persistence','T1556')]
@@ -421,6 +426,13 @@ Success
     if n==50: more='| where Modified has_any ("ReplyUrls","RedirectUris","Federation","IssuerUri","PassiveLogOnUri")'
     if n in (44,48):
         q=audit_target(filt,act,'| where TargetType =~ "User"').replace('tolower(coalesce(ServicePrincipalId,UserId))','tolower(UserId)')
+    elif n in (45,46,47):
+        target=r"""
+| extend GraphUserTarget=tolower(iff(Path startswith "/me/",UserId,url_decode(TargetUser)))
+| where TargetType =~ "User" and isnotempty(GraphUserTarget) and (GraphUserTarget == TargetId or GraphUserTarget == TargetUPN)"""
+        q=audit_actor(filt,act,more,target=target)
+        logic+=' Require the Graph target to match the audit user ID or UPN. For /me use the delegated user ID.'
+        tune+=' A missing target or an unresolvable UPN prevents a match.'
     else:q=audit_actor(filt,act,more)
     R(n,title,sev,logic,q,'AuditLogs'+(';Watchlist:'+watch if watch else ''),tune,triage,'Actor or target identity/time; verify request and audit object','P1D',extra=AUDIT,watch=watch,tactics=[ta],tech=[te])
 
@@ -514,7 +526,10 @@ Success
         R(n,title,'High','Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time.'+(f' Require {threshold:,} {mname} in one hour.' if threshold else ''),query,'OfficeActivity',tune,triage,'Exact token; workload association, not exact file/transaction','P1D',extra=expanded,tactics=['Collection' if n in (63,64,65,69) else 'Impact'],tech=['T1530'] if n in (63,64,65,69) else ['T1565'])
 
 R(73,'Conditional Access policy weakened or changed','High','Correlate Graph Conditional Access write to nearby policy update/deletion audit by actor; capture state hints for analyst review.',
-audit_actor('IsWrite and Path startswith "/identity/conditionalaccess"', 'Action in~ ("Update Conditional Access policy","Delete Conditional Access policy","Add Conditional Access policy")'),
+audit_actor('IsWrite and Path matches regex @"^/identity/conditionalaccess/policies(/[^/]+)?/?$"', 'Action in~ ("Update Conditional Access policy","Delete Conditional Access policy","Add Conditional Access policy")',target=r"""
+| extend PolicyId=extract(@"^/identity/conditionalaccess/policies/([^/]+)",1,Path)
+| where (RequestMethod =~ "POST" and isempty(PolicyId) and Action startswith "Add ") or
+    (isnotempty(PolicyId) and PolicyId == TargetId and ((RequestMethod =~ "DELETE" and Action startswith "Delete ") or (RequestMethod =~ "PATCH" and Action startswith "Update ")))"""),
 'AuditLogs','Differentiate disable, report-only, exclusion and legitimate policy hardening. Inspect modifiedProperties; not all modifications weaken security.','Check before/after state, exclusions, requester, approval and subsequent authentication.','Actor and time; change evidence','P1D',extra=AUDIT,tactics=['DefenseEvasion'],tech=['T1562'])
 R(74,'Unusual security alert or incident status modification','High','Identify successful Graph PATCH of incident/alert resources by an app not previously seen updating security objects; correlate alert context by alert ID or actor/time where applicable.',
 '''let Known=G(14d)|where Ok and TimeGenerated < ago(3h) and RequestMethod =~ "PATCH" and Family=="security"
@@ -526,10 +541,12 @@ Success
 | extend SecurityObject=extract(@"(?i)/security/(?:incidents|alerts|alerts_v2)/([^/?]+)",1,RequestUri)
 | join kind=leftouter Alerts on $left.SecurityObject == $right.DefAlertId''','AlertInfo','Approved SOAR and new security tooling are expected. API alert IDs need not equal Defender AlertId; missing match is not proof.','Inspect alert/incident audit history and status, classification or assignment change.','Novel API actor; optional object match','P14D',tactics=['DefenseEvasion'],tech=['T1562'])
 R(75,'Authentication policy weakened or modified','High','Detect Graph write to authentication/security-defaults policy resources plus matching successful directory policy audit by actor.',
-audit_actor('IsWrite and (Path startswith "/policies/authenticationmethodspolicy" or Path startswith "/policies/identitysecuritydefaultsenforcementpolicy" or Path startswith "/policies/authorizationpolicy")','Action has_any ("authentication","security defaults","authorization") and Action has_any ("update","delete","set")'),
+audit_actor('IsWrite and (Path startswith "/policies/authenticationmethodspolicy" or Path startswith "/policies/identitysecuritydefaultsenforcementpolicy" or Path startswith "/policies/authorizationpolicy")','(Action has_any ("authentication","authorization") or Action contains "security defaults") and Action has_any ("update","delete","set","reset")'),
 'AuditLogs','Validate the changed properties and whether security was actually weakened; approved policy rollout can trigger.','Compare old/new policy and scope; inspect follow-on sign-in risks.','Actor/time and mutation evidence','P1D',extra=AUDIT,tactics=['DefenseEvasion'],tech=['T1562'])
 R(76,'Mass directory object deletion','High','Detect 10+ successful DELETE requests against distinct user/group/application/service principal paths within 30 minutes, with nearby successful delete audit operation for the same actor.',
-audit_actor('RequestMethod =~ "DELETE" and Family in ("users","groups","applications","serviceprincipals") and Path matches regex @"^/[^/]+/[^/]+/?$"','Action has_any ("delete","remove")')+'''
+audit_actor('RequestMethod =~ "DELETE" and Family in ("users","groups","applications","serviceprincipals") and Path matches regex @"^/[^/]+/[^/]+/?$"','Action has_any ("delete","remove")',target=r"""
+| extend DeletedTarget=tolower(url_decode(extract(@"^/[^/]+/([^/]+)",1,Path)))
+| where isnotempty(DeletedTarget) and (DeletedTarget == TargetId or (Family == "users" and DeletedTarget == TargetUPN))""")+'''
 | summarize DeletedPaths=dcount(Path), Paths=make_set(Path,100),arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,30m)
 | where DeletedPaths>=10''','AuditLogs','Automated offboarding and lifecycle cleanup can be legitimate. Require matched target GUIDs where possible.','Check deleted objects, recovery options, requester and automation ticket.','Graph success plus actor/time audit; not exact per-object matching','P1D',extra=AUDIT,tactics=['Impact'],tech=['T1485'])
 R(77,'Unexpected Intune security policy modification','High','Match Graph writes to Intune configuration/compliance/security resource families with nearby Intune audit operation; join normalized actor UPN or application ID via IdentityInfo.',
@@ -801,7 +818,7 @@ for alias,desc in [('MGPriorityIdentities','Add privileged and executive identit
 # Documentation. Each rule links to self-contained detection, correlation and ARM files.
 header='''# Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 2.0.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 2.1.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
 > Status: **engineering candidates, disabled by default**. This pack implements 100 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 100 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
@@ -938,7 +955,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 
 **Common authentication enrichment:** each correlation file joins the representative Graph row's case-sensitive `SignInActivityId` to the native sign-in token. Unmatched Graph rows are retained and labelled. See [the shared enrichment KQL](#a-shared-authentication-enrichment-used-in-every-per-rule-correlation-file). Optional auth enrichment requires at least one Entra sign-in source; `Watchlist:` marks tenant-configured data, not a log table.
 
-**Duplicate data versus complementary signals:** the 100 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 85 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
+**Duplicate data versus complementary signals:** the 100 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 100 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
 
 '''
 readme=[header]

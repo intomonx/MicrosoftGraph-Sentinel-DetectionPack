@@ -39,7 +39,7 @@ let WorkloadAudit = OfficeActivity
           WorkLabel=SensitivityLabelId, WorkSite=Site_,
           WorkResourcePath=Site_Url;
 let EligibleWork = WorkloadAudit | where Operation in~ ("FileAccessed","FileDownloaded","FileSyncDownloadedFull");
-let GraphHits = materialize(Success | where RequestMethod =~ "GET" and IsFiles);
+let GraphHits = materialize(Recent | where RequestMethod =~ "GET" and ((Ok and IsFiles) or (ResponseStatusCode == 302 and Path matches regex @"^/((drives/[^/]+|drive|(me|users/[^/]+|groups/[^/]+|sites/[^/]+)/drive)/(items/[^/]+|root:/.+:)|shares/[^/]+/driveitem)/content/?$")));
 let Evidence = GraphHits
 | where isnotempty(SignInActivityId)
 | join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken
@@ -48,5 +48,5 @@ let Evidence = GraphHits
 GraphHits
 | join kind=leftouter Evidence on AadTenantId,RequestId
 | extend HasWorkloadEvidence=isnotnull(LatestWorkTime)
-| summarize Requests=dcount(RequestId), MatchedGraphRequests=dcountif(RequestId,HasWorkloadEvidence), arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,1h)
+| summarize Requests=dcount(RequestId), MatchedGraphRequests=dcountif(RequestId,HasWorkloadEvidence), arg_max(TimeGenerated,*), RedirectRequests=dcountif(RequestId,ResponseStatusCode == 302) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,1h)
 | where Requests>=100

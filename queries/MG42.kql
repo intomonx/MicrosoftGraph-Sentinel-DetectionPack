@@ -53,7 +53,7 @@ let GrantAudit = AuditLogs
 let HighImpact=GrantAudit
 | where GrantPermissionText matches regex @"(?i)(^|[^a-z0-9.])(RoleManagement\.ReadWrite\.Directory|Directory\.ReadWrite\.All|AppRoleAssignment\.ReadWrite\.All|Application\.ReadWrite\.All|Policy\.ReadWrite\.ConditionalAccess|Policy\.ReadWrite\.AuthenticationMethod|UserAuthenticationMethod\.ReadWrite\.All|Mail\.ReadWrite|Mail\.Read|Mail\.Send|Files\.ReadWrite\.All|Files\.Read\.All|Sites\.FullControl\.All|Sites\.ReadWrite\.All|Chat\.Read\.All|ChannelMessage\.Read\.All|Group\.ReadWrite\.All)([^a-z0-9.]|$)";
 Success
-| where IsWrite and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")
+| where RequestMethod in~ ("POST","PATCH") and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")
 | join kind=inner HighImpact on $left.ActorKey==$right.GrantActor
 | where abs(datetime_diff("minute",TimeGenerated,GrantTime))<=30
 | summarize arg_max(GrantTime,*) by RequestId
