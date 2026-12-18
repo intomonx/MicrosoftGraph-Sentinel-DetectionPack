@@ -1,40 +1,61 @@
-// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
-// TimeGenerated is event time; retain overlap for source delivery latency.
-let G = (window:timespan) {
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
-    | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
-    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
-    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
-             Ok = ResponseStatusCode between (200 .. 299),
-             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
-             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
-             Family = extract(@"^/([^/]+)", 1, Path)
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)
 };
-let Recent = G(3h);
-let Success = Recent | where Ok;
-let Changes = AuditLogs
-| where TimeGenerated >= ago(1d)
-| where Result =~ "success" or ResultType =~ "Success"
-| mv-expand Target = TargetResources
-| extend AuditUser=tostring(InitiatedBy.user.id),
-         AuditSP=tostring(InitiatedBy.app.servicePrincipalId),
-         AuditApp=tostring(InitiatedBy.app.appId),
-         TargetId=tolower(tostring(Target.id)),
-         TargetType=tostring(Target.type),
-         TargetName=tostring(Target.displayName),
-         Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
-| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)
-| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,
-          AuditUser, AuditSP, AuditApp, TargetId, TargetType,
-          TargetName, Modified, ChangedProperties, Action=OperationName;
-let Relevant = Changes | where Action in~ ("Consent to application","Add delegated permission grant","Add app role assignment to service principal","Add app role assignment to the service principal") | where Modified contains "AllPrincipals" or Modified matches regex @"(?i)isadminconsent.{0,80}true" or Action has "role assignment" | where isnotempty(TargetId);
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let GrantAudit = AuditLogs
+| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| where OperationName in~ ("Consent to application","Add delegated permission grant","Add app role assignment to service principal","Add app role assignment to the service principal")
+| extend GrantTime=coalesce(ActivityDateTime,TimeGenerated),
+    GrantActor=tolower(coalesce(tostring(InitiatedBy.user.id),tostring(InitiatedBy.app.servicePrincipalId),tostring(InitiatedBy.app.appId))),
+    GrantId=Id, GrantAction=OperationName,
+    PositionOneId=iff(tostring(TargetResources[1].type) =~ "ServicePrincipal",tolower(tostring(TargetResources[1].id)),"")
+| mv-expand T=TargetResources
+| extend TId=tolower(tostring(T.id)), TType=tostring(T.type)
+| mv-expand Prop=iff(coalesce(array_length(T.modifiedProperties),0)>0,T.modifiedProperties,dynamic([{}]))
+| extend PropName=tostring(Prop.displayName), NewVal=tostring(parse_json(tostring(Prop.newValue))), OldVal=tostring(parse_json(tostring(Prop.oldValue)))
+| summarize ExplicitSP=make_set_if(tolower(extract(@"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",1,NewVal)),PropName =~ "ServicePrincipal.ObjectID" and isnotempty(extract(@"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",1,NewVal)),20),
+    DirectConsentSP=make_set_if(TId,GrantAction =~ "Consent to application" and TType =~ "ServicePrincipal" and isnotempty(TId),20),
+    GrantPermissions=make_set_if(NewVal,PropName in~ ("AppRole.Value","DelegatedPermissionGrant.Scope","ConsentAction.Permissions") and isnotempty(NewVal),50),
+    AdminFlag=countif(PropName contains "IsAdminConsent" and NewVal =~ "true"),
+    AllPrincipals=countif((PropName contains "ConsentType" and NewVal =~ "AllPrincipals") or (PropName =~ "ConsentAction.Permissions" and NewVal contains "AllPrincipals")),
+    arg_max(GrantTime,*) by GrantId, GrantAction, GrantActor, PositionOneId
+| extend GrantMatchMethod=case(array_length(ExplicitSP)>0,"Explicit ServicePrincipal.ObjectID",
+    array_length(DirectConsentSP)>0,"Direct consent target service principal",
+    isnotempty(PositionOneId) and GrantAction !~ "Consent to application","TargetResources[1] typed SP - verify client","Unresolved")
+| extend ClientSPs=case(array_length(ExplicitSP)>0,ExplicitSP,array_length(DirectConsentSP)>0,DirectConsentSP,
+    GrantAction !~ "Consent to application" and isnotempty(PositionOneId),pack_array(PositionOneId),dynamic([]))
+| mv-expand ClientSP=ClientSPs
+| extend GrantClientId=tolower(tostring(ClientSP)), GrantPermissionText=strcat_array(GrantPermissions," "),
+    GrantIsTenantWide=AdminFlag>0 or AllPrincipals>0 or GrantAction contains "app role"
+| where isnotempty(GrantClientId)
+| project GrantTime,GrantId,GrantActor,GrantAction,GrantClientId,GrantMatchMethod,GrantPermissionText,GrantIsTenantWide;
+let EligibleGrants=GrantAudit | where GrantIsTenantWide;
 Success
-| where ((Path contains "/messages" or Path contains "/mailfolders" or Path contains "/drive" or Path contains "/sites" or Path contains "/chats" or Path contains "/channels")) and isnotempty(ServicePrincipalId)
-| extend GraphTarget=tolower(ServicePrincipalId)
-| join kind=inner Relevant on $left.GraphTarget == $right.TargetId
-| where TimeGenerated between (AuditTime .. (AuditTime + 1440m))
-| summarize arg_max(AuditTime, *) by RequestId
-| summarize Requests=dcount(RequestId), Bytes=sum(ResponseSizeBytes), arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,AppId,AuditId
-| where Requests >= 100
+| where (IsSensitive) and isnotempty(ServicePrincipalId)
+| extend ClientSP=tolower(ServicePrincipalId)
+| join kind=inner EligibleGrants on $left.ClientSP == $right.GrantClientId
+| where TimeGenerated between (GrantTime .. GrantTime+1d)
+| summarize arg_max(GrantTime,*) by RequestId
+| summarize Requests=dcount(RequestId), Bytes=sum(ResponseSizeBytes),arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,AppId,GrantId
+| where Requests>=100

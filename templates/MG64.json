@@ -23,11 +23,11 @@
       "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '2a067c61-5153-58d2-8044-deef30a59e59')]",
       "kind": "Scheduled",
       "properties": {
-        "displayName": "MG64 | Unusual file API response volume",
-        "description": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 52,428,800 ResponseBytes in one hour. Correlation: Exact token; workload association, not exact file/transaction. Tune: API response volume is not exact downloaded content; baseline by app and workload.",
+        "displayName": "MG64 | High file API response volume",
+        "description": "Detect at least 50 MiB of successful Graph response data from drive/site APIs within one hour. Response bytes are not proof of actual downloads; file audit adds optional corroboration. Correlation: Graph request signal; exact token workload enrichment when present. Tune: API response volume is not exact downloaded content; baseline by app and workload.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet WorkloadAudit = OfficeActivity\n| where TimeGenerated >= ago(1d)\n| where isempty(ResultStatus) or ResultStatus in~ (\"Succeeded\",\"Success\",\"True\",\"PartiallySucceeded\")\n| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),\n         WorkSession=tostring(AppAccessContext.AADSessionId)\n| where isnotempty(WorkToken)\n| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,\n          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,\n          WorkDetails=strcat(tostring(Parameters), \" \", tostring(OperationProperties)),\n          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus, WorkLabel=SensitivityLabelId, WorkSite=Site_;\nlet Relevant=WorkloadAudit|where Operation in~ (\"FileAccessed\",\"FileDownloaded\",\"FileSyncDownloadedFull\");\nSuccess\n| where RequestMethod =~ \"GET\" and (Path contains \"/drive\" or Path contains \"/sites\") and isnotempty(SignInActivityId)\n| join kind=inner Relevant on $left.SignInActivityId == $right.WorkToken\n| where abs(datetime_diff(\"minute\",TimeGenerated,WorkTime)) <= 60\n| summarize arg_max(WorkTime,*) by RequestId\n| summarize ResponseBytes=sum(ResponseSizeBytes), Requests=dcount(RequestId),arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,1h)\n| where ResponseBytes >= 52428800\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet WorkloadAudit = OfficeActivity\n| where TimeGenerated >= ago(1d)\n| where isempty(ResultStatus) or ResultStatus in~ (\"Succeeded\",\"Success\",\"True\",\"PartiallySucceeded\")\n| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),\n         WorkSession=tostring(AppAccessContext.AADSessionId)\n| where isnotempty(WorkToken)\n| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,\n          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,\n          WorkDetails=strcat(tostring(Parameters), \" \", tostring(OperationProperties), \" \", tostring(ModifiedProperties)),\n          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus,\n          WorkAuditId=OfficeId, WorkTenant=OrganizationId,\n          WorkApp=tostring(AppAccessContext.ClientAppId),\n          WorkTargetType=TargetUserOrGroupType, WorkTargetName=TargetUserOrGroupName,\n          WorkLabel=SensitivityLabelId, WorkSite=Site_,\n          WorkResourcePath=Site_Url;\nlet EligibleWork = WorkloadAudit | where Operation in~ (\"FileAccessed\",\"FileDownloaded\",\"FileSyncDownloadedFull\");\nlet GraphHits = materialize(Success | where RequestMethod =~ \"GET\" and IsFiles);\nlet Evidence = GraphHits\n| where isnotempty(SignInActivityId)\n| join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken\n| where (isempty(WorkTenant) or isempty(AadTenantId) or WorkTenant =~ AadTenantId) and abs(datetime_diff(\"minute\",TimeGenerated,WorkTime))<=60\n| summarize WorkAuditIds=make_set(WorkAuditId,50),WorkOperations=make_set(Operation,30),LatestWorkTime=max(WorkTime) by AadTenantId,RequestId;\nGraphHits\n| join kind=leftouter Evidence on AadTenantId,RequestId\n| extend HasWorkloadEvidence=isnotnull(LatestWorkTime)\n| summarize ResponseBytes=sum(ResponseSizeBytes), MatchedGraphRequests=dcountif(RequestId,HasWorkloadEvidence), arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,1h)\n| where ResponseBytes>=52428800\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "P1D",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

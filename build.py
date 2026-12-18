@@ -660,6 +660,9 @@ r['logic']='Match successful file API read to token-linked workload audit with a
 r['period']='P14D'
 r['tune']='Any nonempty label is broad; filter high-sensitivity label IDs. New integrations and stale baselines can trigger. Validate app and identity ownership.'
 
+from review_rules import review
+review(RULES, BASE, AUDIT, OFFICE, IDENTITY, SIGNINS)
+
 # The following is a shared context enrichment, not an alert predicate. It is
 # appended to each detection to create a standalone native correlation query.
 CORRELATION = r'''let CorrelationAuth = union isfuzzy=true
@@ -668,7 +671,7 @@ CORRELATION = r'''let CorrelationAuth = union isfuzzy=true
 | where TimeGenerated >= ago(7d)
 | extend CtxToken=tostring(column_ifexists("UniqueTokenIdentifier",""))
 | where isnotempty(CtxToken)
-| project CtxToken, CtxAuthTime=TimeGenerated,
+| project CtxToken, CtxAuthTime=coalesce(todatetime(column_ifexists("CreatedDateTime",datetime(null))),TimeGenerated),
     CtxAuthIP=tostring(column_ifexists("IPAddress","")),
     CtxAuthApp=tostring(column_ifexists("AppId","")),
     CtxAuthUser=tostring(column_ifexists("UserPrincipalName","")),
@@ -681,7 +684,7 @@ CORRELATION = r'''let CorrelationAuth = union isfuzzy=true
 Hits
 | join kind=leftouter CorrelationAuth on $left.SignInActivityId == $right.CtxToken
 | extend CtxExactTokenMatch=isnotempty(CtxToken),
-    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), IPAddress != CtxAuthIP, bool(null))
+    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), NormalizedIP != coalesce(tostring(parse_ipv6(CtxAuthIP)),CtxAuthIP), bool(null))
 | order by TimeGenerated desc
 '''
 AUTH_SOURCES=['SigninLogs','AADNonInteractiveUserSignInLogs','AADServicePrincipalSignInLogs','AADManagedIdentitySignInLogs','ADFSSignInLogs']
@@ -726,6 +729,11 @@ EXTRA_LINKS=[
  ('Global Secure Access traffic','https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/networkaccesstraffic'),
  ('EnrichedMicrosoft365AuditLogs schema','https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/enrichedmicrosoft365auditlogs'),
  ('KQL geo_info_from_ip_address','https://learn.microsoft.com/en-us/kusto/query/geo-info-from-ip-address-function'),
+ ('Sentinel entity identifiers','https://learn.microsoft.com/en-us/azure/sentinel/entities-reference'),
+ ('Azure CLI Logs query validation','https://learn.microsoft.com/en-us/cli/azure/monitor/log-analytics#az-monitor-log-analytics-query'),
+ ('Purview sharing audit target types','https://learn.microsoft.com/en-us/purview/audit-log-sharing'),
+ ('Microsoft Sentinel audit grant role reference','https://github.com/Azure/Azure-Sentinel/blob/master/Detections/AuditLogs/ServicePrincipalAssignedAppRoleWithSensitiveAccess.yaml'),
+ ('GitHub README size limit','https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes'),
 ]
 def write(p,s):
     p.parent.mkdir(parents=True,exist_ok=True)
@@ -749,8 +757,8 @@ def resource(r):
                 'suppressionEnabled':False,'suppressionDuration':'PT5H',
                 'tactics':r['tactics'],'techniques':r['techniques'],
                 'eventGroupingSettings':{'aggregationKind':'SingleAlert'},
-                'incidentConfiguration':{'createIncident':True,'groupingConfiguration':{'enabled':True,'reopenClosedIncident':False,'lookbackDuration':'PT3H','matchingMethod':'Selected','groupByEntities':['Account','IP'],'groupByAlertDetails':[],'groupByCustomDetails':['AppId']}},
-                'entityMappings':[{'entityType':'Account','fieldMappings':[{'identifier':'AadUserId','columnName':'UserId'}]},
+                'incidentConfiguration':{'createIncident':True,'groupingConfiguration':{'enabled':False,'reopenClosedIncident':False,'lookbackDuration':'PT3H','matchingMethod':'AllEntities','groupByEntities':[],'groupByAlertDetails':[],'groupByCustomDetails':[]}},
+                'entityMappings':[{'entityType':'Account','fieldMappings':[{'identifier':'AadUserId','columnName':'UserId'},{'identifier':'AadTenantId','columnName':'AadTenantId'}]},
                                   {'entityType':'IP','fieldMappings':[{'identifier':'Address','columnName':'IPAddress'}]}],
                 'customDetails':{'AppId':'AppId','ServicePrincipalId':'ServicePrincipalId','RequestId':'RequestId','GraphTenant':'AadTenantId'}
            }}
@@ -776,17 +784,17 @@ with (P/'manifest.csv').open('w',newline='',encoding='utf-8-sig') as f:
     keys=['id','title','category','severity','sources','confidence','period','freq','tactics','techniques','watchlist','guid','template','detection','correlation','logic','tune','triage']
     w=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore');w.writeheader()
     for r in manifest:w.writerow({k:('; '.join(v) if isinstance(v,list) else v) for k,v in r.items()})
-for alias,desc in [('MGPriorityIdentities','Add privileged and executive identity object IDs AND normalized mailbox UPNs'),('MGPrivilegedGroups','Add Entra object IDs of groups that are role-assignable or privileged'),('MGAIApps','Add client/application IDs of AI tools and agents; use appId, not service principal object ID')]:
+for alias,desc in [('MGPriorityIdentities','Add privileged and executive identity object IDs AND normalized mailbox UPNs'),('MGPrivilegedGroups','Add Entra object IDs of groups that are role-assignable or privileged'),('MGAIApps','Add client/application IDs of AI tools and agents; use appId, not service principal object ID'),('MGPublisherRiskApps','Add only reviewed OAuth client application IDs with unverified or otherwise risky publishers from Entra or Defender app governance inventory. Refresh regularly; absence does not mean unverified.')]:
     write(P/'watchlists'/f'{alias}.csv','Key,Description\n00000000-0000-0000-0000-000000000000,EXAMPLE ONLY - replace or remove before import\n')
-    write(P/'watchlists'/f'{alias}.md',f'# {alias}\n\n{desc}. Set **Key** as the Sentinel watchlist search key. Remove the dummy entry. No rule is enabled by importing this file.\n')
+    write(P/'watchlists'/f'{alias}.md',f'# {alias}\n\n{desc}. Set **Key** as the Sentinel watchlist search key. Remove the dummy entry. No rule is enabled by importing this file. Placeholder zero GUIDs are never matched by the rules.\n')
 
 # Documentation. Each rule includes the fully self-contained detection KQL and
 # link to the fully self-contained rule-specific auth correlation query.
 header='''# Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 1.0.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 1.1.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
-> Status: **engineering candidates, disabled by default**. This pack implements 85 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 85 separate ARM templates plus an optional aggregate template; a deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
+> Status: **engineering candidates, disabled by default**. This pack implements 85 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 85 separate ARM templates plus an optional aggregate template; review the [v1.1 audit report](REVIEW.md) before using a rule.  a deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
 ## Contents
 
@@ -808,9 +816,15 @@ templates/MG01.json ... MG85.json   Individual ARM deployments
 deploy-all.json                     Optional aggregate ARM deployment (85 resources)
 parameters.example.json             Existing workspace parameter example
 deploy.py                           Optional guarded Azure CLI deployment helper
-watchlists/                         Three example inventory CSVs + setup notes
+watchlists/                         Four example inventory CSVs + setup notes
 validate.py                         Local structure/inventory checker
 validation-report.txt               Offline checks and limitations
+REVIEW.md                           Detailed v1.1 rule-by-rule audit
+schema-snapshot.json                Published source column names/types, date and provenance
+test_review.py                      Offline source contracts and synthetic regression cases
+live_validate.py                    Opt-in query validation in your Azure workspace
+docs/CORRELATION-CATALOG.md         Full per-rule correlation KQL in one document
+review_rules.py                     Reproducible v1.1 corrections
 build.py                            Reproducible source generator
 ```
 
@@ -818,12 +832,12 @@ build.py                            Reproducible source generator
 
 1. Enable Microsoft Entra **MicrosoftGraphActivityLogs** diagnostic export to a Sentinel-enabled Log Analytics workspace. Entra ID P1/P2, the appropriate administrator role and an Azure destination are needed. Monitor Azure data costs; Graph can be high volume.
 2. For correlation, configure interactive/non-interactive sign-ins, service principal and managed identity sign-ins, Entra directory audit logs, and risk logs as licensed. ADFS sign-ins are optional. Use Microsoft 365 connector/Purview auditing for OfficeActivity where needed.
-3. Deploy Defender products and their Sentinel integration/raw-event streaming if using IdentityInfo, DeviceInfo, AlertInfo, AlertEvidence, UrlClickEvents or EmailEvents. Enable UEBA for Sentinel IdentityInfo. Verify that each table and required columns are queryable **from the actual scheduled rule workspace**, not merely in Defender advanced hunting. OAuthAppInfo is a Defender app-governance preview table and may not exist in Log Analytics; MG25 is conditional on a supported analytics query surface or managed ingestion exposing that schema.
+3. Deploy Defender products and their Sentinel integration/raw-event streaming if using IdentityInfo, DeviceInfo, AlertInfo, AlertEvidence, UrlClickEvents or EmailEvents. Enable UEBA for Sentinel IdentityInfo. Verify that each table and required columns are queryable **from the actual scheduled rule workspace**, not merely in Defender advanced hunting. OAuthAppInfo is Defender app-governance telemetry; MG25 now uses a configured native Sentinel watchlist populated from reviewed app inventory rather than presuming that Defender-only table exists in Log Analytics.
 4. Configure Azure Activity export from relevant subscriptions, Intune diagnostic export where MG77–78 are needed, and threat intelligence ingestion for MG80.
 5. Import the optional watchlists described in `watchlists/` with alias matching the file stem and SearchKey set to the Key column. Populate real organization values and remove the dummy row.
 6. Use an Analytics table plan and appropriate retention for required joins and lookbacks. Query access to tables in Defender XDR alone does not make them available to a Sentinel ARM scheduled rule. Risk/activity inventory or audit operation coverage can vary with licensing and feature configuration.
 
-**Data boundary:** A single Entra resource tenant per workspace is assumed. The Graph `AadTenantId` is the Entra tenant; `TenantId` commonly identifies the workspace. When multiple tenants share a workspace, partition every correlation by the appropriate resource tenant identifier; never use an object/app ID or token alone for cross-tenant attribution. The rule pack is intentionally not configured for cross-workspace queries.
+**Data boundary:** A single Entra resource tenant per workspace is assumed. The Graph `AadTenantId` is the Entra tenant; `TenantId` commonly identifies the workspace. When multiple tenants share a workspace, partition every correlation by the appropriate resource tenant identifier; never use an object/app ID or token alone for cross-tenant attribution. The rule pack is intentionally not configured for cross-workspace queries. Requests with absent RequestId or actor key are excluded. Every detection deduplicates Graph rows by resource tenant and request ID before counting; high-volume tenants should profile the query cost.
 
 **Threat semantics:** A successful 2xx status means API accepted/success response, not necessarily completion of asynchronous operations. A request path identifies the API endpoint, not full body content. Roles and scopes are token claims, not proof that each claim was used. For sensitive directory mutations and sharing actions, audit modifiedProperties or workload records are required to verify actual target and new values.
 
@@ -852,7 +866,7 @@ All individual detection queries retain a representative Graph event (for aggreg
 ### Scheduling, noise and privacy
 
 - 30-minute frequency and 3-hour recent Graph window are uniform starting values. Longer query periods (1/7/14 days) make audit, identity snapshots and baselines available. The queries explicitly filter each source. 14 days is the initial scheduled analytics lookback limit; longer historical inventories need a managed summary or hunting workflow outside these templates.
-- Delivery commonly takes up to 30 minutes and occasionally up to two hours. A 3-hour overlap is intentional. Measure ingestion delays by source. Overlaps can re-alert: the templates create one alert per execution and attempt incident grouping by matching mapped account/IP and AppId. This is NOT guaranteed deduplication; review grouping, especially app-only rules and rules returning several actors. Adjust to your operational model and test volume before enabling. Do not restrict every correlation to ingestion_time() alone because late arrival on the right side can suppress a real correlation.
+- Delivery commonly takes up to 30 minutes and occasionally up to two hours. A 3-hour overlap is intentional. Measure ingestion delays by source. Overlaps can re-alert: the templates create one alert per execution and leave cross-execution incident grouping disabled to avoid merging unrelated multi-actor alerts. Each execution can still repeat results due to overlap; configure deduplication/grouping after tenant review. Adjust to your operational model and test volume before enabling. Do not restrict every correlation to ingestion_time() alone because late arrival on the right side can suppress a real correlation.
 - Baseline rules exclude the current three-hour window. Active-bucket averages are an initial sensitivity choice; normal business hours, holiday effects and sparse app histories affect results. Tune on at least 14 days of data, and use approved maintenance windows, app owners, expected workloads and network ranges. Buckets can split activity at boundaries.
 - Keep alerts disabled until dependency and behavioral review. Sentinel supports High, Medium, Low, Informational (not Critical); candidate Critical cases use High. MITRE mappings are indicative, not proof of a technique. Request URIs may contain sensitive identifiers or parameters. Restrict query output permissions; templates attach selected IDs, not entire raw URIs as custom alert details.
 - `isfuzzy=true` in sign-in unions allows missing optional tables when at least one resolves. Other dependent tables are required by their rule. Rules using a watchlist must have the alias present. Native schema/event name validation is mandatory. Never turn an absent log source into a silent allow or deny signal.
@@ -860,7 +874,7 @@ All individual detection queries retain a representative Graph event (for aggreg
 
 ### Deployment and testing
 
-**Access:** use a least-privileged identity with approved Sentinel analytics-rule write permissions and Log Analytics query permissions. Confirm the existing workspace is Sentinel-enabled, the correct subscription is selected, and your change ticket is approved. The files do not create connectors or modify security policies. These deployments are incremental and update the same per-rule deterministic GUID in the same workspace on redeploy; review before overwriting local tuning.
+**Access:** use a least-privileged identity with approved Sentinel analytics-rule write permissions and Log Analytics query permissions. Confirm the existing workspace is Sentinel-enabled, the correct subscription is selected, and your change ticket is approved. The files do not create connectors or modify security policies. v1.1 keeps rule IDs identical to the original release to support intentional updates. These deployments are incremental and update the same per-rule deterministic GUID in the same workspace on redeploy; review before overwriting local tuning.
 
 **1. Inspect one candidate.** Open the query and rule explanation; copy `queries/MG01.kql` into the workspace Logs UI. Run with the time scope matching the rule's queryPeriod. Use available test telemetry and approved simulations in a sandbox; inspect actual result columns, false positives, empty tokens/targets and representative request IDs. Run its `correlations/MG01.kql` for context. Confirm prerequisite table coverage first. Example latency check:
 
@@ -879,7 +893,7 @@ az deployment group validate --resource-group "$RG" --template-file templates/MG
 az deployment group create --resource-group "$RG" --mode Incremental --template-file templates/MG01.json --parameters workspaceName="$WORKSPACE" enabled=false
 ```
 
-Alternatively use Azure Portal **Deploy a custom template** and load a file. ARM validation verifies deployment structure, not detection semantics or query effectiveness. The `deploy.py` helper lists the exact commands by default; opt in to validation or apply explicitly. It does not run any command unless `--validate` or `--apply` is supplied. It will not enable all rules.
+Alternatively use Azure Portal **Deploy a custom template** and load a file. ARM validation verifies deployment structure, not detection semantics or query effectiveness. Run `python live_validate.py --help` for opt-in query-surface checks. The `deploy.py` helper lists the exact commands by default; opt in to validation or apply explicitly. It does not run any command unless `--validate` or `--apply` is supplied. It will not enable all rules.
 
 **3. Start small.** Deploy a tested subset, review incidents and costs, then manually enable after change approval. For one validated rule only, set `enabled=true` explicitly in its template parameters or enable through Sentinel. Applying a disabled template again can disable an existing enabled rule.
 
@@ -893,7 +907,7 @@ First validate rules MG01–05, MG09–10, MG13–17, MG21, MG39–42, MG46–49
 
 ## Rule catalogue and full KQL
 
-Every candidate is paired with an individual ARM JSON deployment, an unmodified KQL detection and a complete secondary authentication correlation KQL. Detection queries are embedded below for portability. Both the detection and full authentication correlation variants are embedded below; their individual KQL files are also provided. Additional native event joins already present in detection KQL are explicitly described. Source lists below are detection dependencies; the optional auth enrichment also needs at least one Entra sign-in source. `Watchlist:` marks tenant-configured data, not a log table.
+Every candidate is paired with an individual ARM JSON deployment, an unmodified KQL detection and a complete secondary authentication correlation KQL. Detection queries are embedded below for portability. All detection queries are embedded below. For complete per-rule authentication correlation KQL, see [the correlation catalogue](docs/CORRELATION-CATALOG.md) or the individual KQL file linked under each detection. The separate catalogue prevents GitHub truncating the README beyond 500 KiB. Additional native event joins already present in detection KQL are explicitly described. Source lists below are detection dependencies; the optional auth enrichment also needs at least one Entra sign-in source. `Watchlist:` marks tenant-configured data, not a log table.
 
 '''
 readme=[header]
@@ -928,14 +942,7 @@ for catname in CATS:
 
 The optional correlation file adds exact-token authentication context to the detection output; for this rule the representative Graph query row carries the source `SignInActivityId`, used for the native join. Token values are case-sensitive. Missing matches are retained and explicitly labelled.
 
-<details>
-<summary>Full rule-specific native authentication correlation KQL</summary>
-
-```kusto
-{r['correlation'].rstrip()}
-```
-
-</details>
+**Full authentication correlation KQL:** [open standalone correlation query](correlations/{id}.kql).
 
 ''')
 readme.append('''## Additional native correlation pivots
@@ -1000,7 +1007,18 @@ GraphAPIAuditEvents
 | project Timestamp,AuthTime,RequestId,AccountObjectId,ApplicationId,ServicePrincipalId,IpAddress,SignInIP,SessionId,TargetWorkload,RequestUri,ResponseStatusCode
 ```
 
-EntraIdSpnSignInEvents provides workload sign-in context where available. OAuthAppInfo and CloudAppEvents offer OAuth application and workload enrichment. For a real incident, compare provider alert evidence, exact token or session where populated, account ID, app ID and scoped time. Use identity and app IDs—not display names—and do not correlate workload identity to a human user by assuming their IDs are the same.
+EntraIdSpnSignInEvents provides workload sign-in context where available. OAuthAppInfo and CloudAppEvents offer OAuth application and workload enrichment. To review publisher-risk apps directly in Defender advanced hunting (MG25 watchlist seed), use:
+
+```kusto
+OAuthAppInfo
+| where Timestamp > ago(14d) and isnotempty(OAuthAppId)
+| summarize arg_max(Timestamp,*) by OAuthAppId
+| extend VerifiedPublisherId=tostring(VerifiedPublisher.VerifiedPublisherId)
+| where isempty(VerifiedPublisherId)
+| project OAuthAppId, ServicePrincipalId, AppName, AppOrigin, PrivilegeLevel, VerifiedPublisherId
+```
+
+Review the inventory and exclude approved internal applications before exporting the Key entries. A missing publisher identifier is a review flag, not proof of compromise. This Defender-only query is not assumed to be available in the Sentinel workspace. For a real incident, compare provider alert evidence, exact token or session where populated, account ID, app ID and scoped time. Use identity and app IDs—not display names—and do not correlate workload identity to a human user by assuming their IDs are the same.
 
 ### E. Enriched Microsoft 365 audit and risk event linkage
 
@@ -1121,5 +1139,11 @@ The following Microsoft documentation was used for schema and design verificatio
 for title,url in EXTRA_LINKS:readme.append(f'- [{title}]({url})\n')
 readme.append('\n### Table references\n\n')
 for title,url in SOURCELINKS.items():readme.append(f'- [{title}]({url})\n')
-readme.append('\n### Validation statement\n\nLocal checks verify file inventory, deterministic rule ID uniqueness, JSON parsing, template/query equivalence, dependency declarations, scheduling, disabled defaults and basic lexical balance. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.\n')
+readme.append('\n### Validation statement\n\nLocal checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 19 Azure Monitor tables, and synthetic route/permission/regression assertions. These Python tests do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.\n')
 write(P/'README.md',''.join(readme))
+corrdoc=['# Complete authentication correlation catalogue\n\nReturn to the [detection catalogue](../README.md). Each example reproduces the corresponding detection and adds exact token authentication context. No rules are enabled here.\n\n']
+for r in RULES:
+    rid=r['id']
+    corrdoc.append(f"## {rid} — {r['title']}\n\n[Standalone query](../correlations/{rid}.kql) · [Detection](../README.md#{rid.lower()})\n\n```kusto\n{r['correlation'].rstrip()}\n```\n\n")
+write(P/'docs'/'CORRELATION-CATALOG.md',''.join(corrdoc))
+

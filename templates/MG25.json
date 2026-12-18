@@ -23,13 +23,13 @@
       "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', 'bd4d8ecd-86ef-571c-b46d-c40a4c8b7c5d')]",
       "kind": "Scheduled",
       "properties": {
-        "displayName": "MG25 | App with missing verified publisher accesses sensitive resources",
-        "description": "Join latest OAuth app governance inventory by OAuth application ID; flag missing verified publisher ID (origin is carried as review context). Correlation: App ID match; publisher risk heuristic. Tune: App governance preview table may only be in Defender advanced hunting; only deploy if available in analytics context. Missing verification is not malicious; approve internal apps.",
+        "displayName": "MG25 | Publisher-risk application accesses sensitive resources",
+        "description": "Correlate sensitive Graph API access with an explicitly maintained inventory of unverified or otherwise risky publisher app IDs. Unknown inventory is not the same as unverified publisher. Correlation: Tenant-maintained app inventory + app ID match; validate publisher. Tune: Populate from reviewed Entra or Defender App governance inventory and refresh it. Missing app inventory does not establish risk. For direct OAuthAppInfo hunting see the Defender appendix.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Inventory=OAuthAppInfo\n| extend InvTime=todatetime(column_ifexists(\"Timestamp\",column_ifexists(\"TimeGenerated\",datetime(null))))\n| where InvTime >= ago(14d) and isnotempty(OAuthAppId)\n| summarize arg_max(InvTime,*) by OAuthAppId\n| extend PublisherId=tostring(VerifiedPublisher.VerifiedPublisherId)\n| where isempty(PublisherId)\n| project InventoryApp=OAuthAppId, InventoryName=AppName, PublisherId, AppOrigin,PrivilegeLevel;\nSuccess\n| where (Path contains \"/messages\" or Path contains \"/mailfolders\" or Path contains \"/drive\" or Path contains \"/sites\" or Path contains \"/chats\" or Path contains \"/channels\")\n| join kind=inner Inventory on $left.AppId == $right.InventoryApp\n| summarize arg_max(TimeGenerated,*) by AadTenantId,AppId,ActorKey\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet PublisherRisk=_GetWatchlist(\"MGPublisherRiskApps\")\n| extend InventoryApp=tolower(tostring(SearchKey))\n| where isnotempty(InventoryApp) and InventoryApp!=\"00000000-0000-0000-0000-000000000000\"\n| distinct InventoryApp;\nSuccess\n| where IsSensitive\n| extend InventoryApp=tolower(AppId)\n| join kind=inner PublisherRisk on InventoryApp\n| summarize arg_max(TimeGenerated,*) by AadTenantId,AppId,ActorKey\n",
         "queryFrequency": "PT30M",
-        "queryPeriod": "P14D",
+        "queryPeriod": "PT3H",
         "triggerOperator": "GreaterThan",
         "triggerThreshold": 0,
         "suppressionEnabled": false,
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

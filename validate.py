@@ -65,8 +65,11 @@ for i,r in enumerate(m):
         try:balanced(query)
         except AssertionError as e:raise AssertionError(f"{r['id']} lexical balance: {e}")
     assert f'<a id="{r["id"].lower()}"></a>' in (P/'README.md').read_text()
+assert len(re.findall(r"^\| MG\d{2} \|", (P/"REVIEW.md").read_text(),re.M))==85
+assert (P/"README.md").stat().st_size<500*1024
+assert (P/"docs"/"CORRELATION-CATALOG.md").stat().st_size<500*1024
 print('PASS: 85 unique use cases, 85 JSON scheduled-rule templates, 85 detection KQL and 85 authentication correlation KQL files.')
 print('PASS: manifest IDs, deterministic GUIDs, exact query embedding, aggregate/individual equivalence and disabled defaults.')
 print('PASS: supported severity enum, 5m-14d schedule bounds, declared source/watchlist presence, README anchors and lexical balance.')
 print('LIMITATION: no live Azure subscription or Kusto language service; no ARM provider validation, KQL compile/runtime, source availability, permission, alert grouping, or detection-efficacy testing performed.')
-print('Review all 85 rules and run in tenant Logs before Azure deployment. OAuthAppInfo/Defender data and watchlists are conditional dependencies.')
+print('Review all 85 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.')

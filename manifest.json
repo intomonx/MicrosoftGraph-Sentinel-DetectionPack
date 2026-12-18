@@ -286,17 +286,17 @@
   },
   {
     "id": "MG11",
-    "title": "Graph access after revocation or disablement",
+    "title": "Pre-revocation token accesses Graph after grace period",
     "category": "Identity and token abuse",
     "severity": "High",
-    "logic": "Match the target of a successful revoke/disable audit record to Graph activity more than one hour later. This is a grace-period heuristic.",
+    "logic": "Detect a successful Graph request using an access token issued before the latest recorded disable/revoke event, after a 60-minute grace period. Suppress if the latest observed state action is re-enable.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Adjust grace to token lifetime, CAE support and policy; inspect later re-enablement and issuance time.",
+    "tune": "Account disabling and session revocation have different semantics; confirm token type, CAE support, revocation coverage and later account changes.",
     "triage": "Validate target account, revocation scope, Graph TokenIssuedAt, and legitimate policy changes.",
-    "confidence": "Target identity/time inference",
+    "confidence": "User target + time + pre-change token issuance; grace-period heuristic",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -306,7 +306,7 @@
       "T1078"
     ],
     "watchlist": "",
-    "filename": "MG11-graph-access-after-revocation-or-disablement",
+    "filename": "MG11-pre-revocation-token-accesses-graph-after-grace-period",
     "guid": "413ccc31-0f19-597e-861a-27fb9371e26c",
     "detection": "queries/MG11.kql",
     "correlation": "correlations/MG11.kql",
@@ -344,14 +344,14 @@
     "title": "New OAuth consent followed by sensitive Graph access",
     "category": "OAuth and workload identities",
     "severity": "High",
-    "logic": "Look for a consent/grant record whose target GUID matches the Graph calling service principal, followed by successful sensitive access within 24 hours.",
+    "logic": "Identify sensitive successful access by the client service principal explicitly resolved from the preceding consent or grant.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Consent records may target resource SP or omit client SP; restrict to confirmed client targets and account for approved onboarding.",
+    "tune": "Verify GrantMatchMethod and actual granted client SP; TargetResources[1] is used only for typed grant fallback. Approved onboarding can trigger.",
     "triage": "Review target SP, initiating user, granted permissions and workload audit.",
-    "confidence": "Service principal identity/time; validate target role",
+    "confidence": "Client SP/time; fallback typed target needs validation",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -400,14 +400,14 @@
     "title": "Admin consent followed by high-volume data access",
     "category": "OAuth and workload identities",
     "severity": "High",
-    "logic": "Find consent/grant records with tenant-wide/admin hints, then count distinct successful sensitive requests by target service principal.",
+    "logic": "Match tenant-wide/admin grant or application-role assignment to client-SP sensitive access; require 100 distinct Graph requests.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Inspect modifiedProperties for actual admin consent (boolean true, not just field presence); require expected client SP mapping. Tune 100 requests.",
+    "tune": "Validate GrantPermissionText, consent scope and client SP. Tune 100 requests and exclude approved provisioning.",
     "triage": "Verify grant scope and onboarding purpose; inspect file/mail audit.",
-    "confidence": "Target identity/time heuristic; admin consent needs confirmation",
+    "confidence": "Resolved client SP + parsed grant/time; admin scope inferred from explicit fields",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -678,18 +678,18 @@
   },
   {
     "id": "MG25",
-    "title": "App with missing verified publisher accesses sensitive resources",
+    "title": "Publisher-risk application accesses sensitive resources",
     "category": "OAuth and workload identities",
     "severity": "High",
-    "logic": "Join latest OAuth app governance inventory by OAuth application ID; flag missing verified publisher ID (origin is carried as review context).",
+    "logic": "Correlate sensitive Graph API access with an explicitly maintained inventory of unverified or otherwise risky publisher app IDs. Unknown inventory is not the same as unverified publisher.",
     "sources": [
       "MicrosoftGraphActivityLogs",
-      "OAuthAppInfo"
+      "Watchlist:MGPublisherRiskApps"
     ],
-    "tune": "App governance preview table may only be in Defender advanced hunting; only deploy if available in analytics context. Missing verification is not malicious; approve internal apps.",
+    "tune": "Populate from reviewed Entra or Defender App governance inventory and refresh it. Missing app inventory does not establish risk. For direct OAuthAppInfo hunting see the Defender appendix.",
     "triage": "Verify publisher in Entra, consent and actual resource access.",
-    "confidence": "App ID match; publisher risk heuristic",
-    "period": "P14D",
+    "confidence": "Tenant-maintained app inventory + app ID match; validate publisher",
+    "period": "PT3H",
     "freq": "PT30M",
     "tactics": [
       "Collection"
@@ -697,8 +697,8 @@
     "techniques": [
       "T1213"
     ],
-    "watchlist": "",
-    "filename": "MG25-app-with-missing-verified-publisher-accesses-sensitive-resources",
+    "watchlist": "MGPublisherRiskApps",
+    "filename": "MG25-publisher-risk-application-accesses-sensitive-resources",
     "guid": "bd4d8ecd-86ef-571c-b46d-c40a4c8b7c5d",
     "detection": "queries/MG25.kql",
     "correlation": "correlations/MG25.kql",
@@ -1006,14 +1006,14 @@
     "title": "Security incident or alert discovery",
     "category": "Reconnaissance",
     "severity": "High",
-    "logic": "Count distinct request IDs for successful GET operations in the specified resource family within 30 minutes; threshold 20.",
+    "logic": "Detect at least 20 alert/incident enumeration calls in 30 minutes by an actor/app pair not previously observed reading security APIs during the 14-day baseline.",
     "sources": [
       "MicrosoftGraphActivityLogs"
     ],
     "tune": "SIEM/SOAR and security tools often read these endpoints.",
     "triage": "Check authorized security app inventory, actor and subsequent incident updates.",
-    "confidence": "Behavioral / heuristic",
-    "period": "PT3H",
+    "confidence": "Resource family and historical novelty",
+    "period": "P14D",
     "freq": "PT30M",
     "tactics": [
       "Discovery"
@@ -1147,14 +1147,14 @@
     "title": "High-impact app permission grant",
     "category": "Privilege escalation and persistence",
     "severity": "High",
-    "logic": "Correlate Graph write to audit permission grant; flag all as candidate high-impact until permission ID is resolved.",
+    "logic": "Detect a Graph grant mutation plus successful audit by the same actor containing an explicit high-impact permission value. No unconditional role-assignment branch.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
-    "tune": "Resolve granted app role/scope in Modified and resource inventory; allow approved integrations.",
+    "tune": "The maintained permission list is illustrative, not exhaustive. Grant records without resolvable names/client target are not captured; resolve IDs and audit directly.",
     "triage": "Confirm permission scope and target service principal; inspect subsequent use.",
-    "confidence": "Actor or target identity/time; verify request and audit object",
+    "confidence": "Actor/time plus parsed permission value; validate exact grant target",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1316,14 +1316,14 @@
     "title": "Re-enabled user performs Graph access",
     "category": "Privilege escalation and persistence",
     "severity": "High",
-    "logic": "Match re-enable audit target to succeeding Graph activity for that user.",
+    "logic": "Detect access with a newly issued token after latest recorded re-enable event, rather than matching an old token or a superseded account state.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs"
     ],
     "tune": "Check modifiedProperties old/new Boolean; automated reactivations are expected.",
     "triage": "Confirm identity lifecycle ticket, disablement reason and new authentication.",
-    "confidence": "Actor or target identity/time; verify request and audit object",
+    "confidence": "User target, latest state, token issuance/time",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1400,14 +1400,14 @@
     "title": "Mass mailbox reading",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 100 distinct requests.",
+    "logic": "Detect 100 successful Exchange mailbox Graph read requests by actor/app per hour; optionally enrich with mail audit.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Email clients and archive integrations can create high volumes; tune by app and mailbox.",
     "triage": "Confirm audit owner, access type, and count of distinct message items where logged.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1428,14 +1428,14 @@
     "title": "One app accesses multiple mailboxes",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 10 distinct mailboxcount.",
+    "logic": "Detect a caller/app reading at least ten distinct mailbox path identities in an hour; object-ID/UPN aliasing can overcount. Exact token workload evidence is optional.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Backup, compliance and mail security apps legitimately access many mailboxes.",
     "triage": "Identify all affected mailbox owners, app grant and business purpose.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1456,14 +1456,14 @@
     "title": "Unusual mailbox search activity",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 30 distinct searchrequests.",
+    "logic": "Detect 30+ Graph mailbox query/search/filter requests by caller/app within an hour, optionally enrich with Exchange audit.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Search filters are normal; distinguish new app and sensitive target.",
     "triage": "Inspect query metadata safely, determine owner and review search audit coverage.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1484,14 +1484,14 @@
     "title": "High-volume mailbox attachment retrieval",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 50 distinct attachmentrequests.",
+    "logic": "Detect 50+ Graph mail attachment retrieval or enumeration requests by actor/app in an hour, optionally enrich with attachment audit.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Archive, antivirus and backup workflows can retrieve many attachments.",
     "triage": "Review mailbox and affected items; confirm data sensitivity.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1512,14 +1512,14 @@
     "title": "Unexpected inbox rule creation or modification",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window.",
+    "logic": "Detect a successful Graph inbox-rule write. The audit record is optional evidence; URI alone cannot reveal forwarding or deletion action.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Rule synchronization and user mail organization are normal; check forwarding or deletion actions.",
     "triage": "Inspect workload parameters and exact new rule actions; verify user intent.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1597,15 +1597,15 @@
     "title": "Suspicious OAuth consent followed by sending email",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Join successful send/reply/forward requests to recent consent targeting the calling service principal; correlate to a token-linked Exchange Send record when populated.",
+    "logic": "Match email-sending Graph requests by client SP to recent consent; enrich with related token-linked Send audit when available, but do not suppress the Graph signal when workload audit is missing.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "AuditLogs",
       "OfficeActivity"
     ],
-    "tune": "Approved notification/send apps are expected; require confirmed client SP and Exchange token fields.",
+    "tune": "Approved mail applications can send after consent; validate client SP, actual delivery and recipient via Exchange audit/message trace.",
     "triage": "Validate consent, app publisher, mailbox sender, recipients and email trace.",
-    "confidence": "SP/time plus exact workload token",
+    "confidence": "Client SP/time + optional token workload context",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1628,14 +1628,14 @@
     "title": "Mass message deletion or movement",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 50 distinct requests.",
+    "logic": "Detect 50+ successful Exchange message move/delete requests by actor/app in one hour; optional workload evidence corroborates actual actions.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Mailbox cleanup, retention and migrations may be expected.",
     "triage": "Inspect affected items, folder destinations and legitimate retention policy.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1656,14 +1656,14 @@
     "title": "Mailbox settings changed unexpectedly",
     "category": "Exchange Online",
     "severity": "High",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window.",
+    "logic": "Detect successful Graph mailbox-settings change with optional Exchange audit; review the setting actually modified.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Mailbox settings changes are not inherently suspicious; confirm actual operation and account.",
     "triage": "Review old and new settings and change history.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1713,14 +1713,14 @@
     "title": "Contact or calendar data collection",
     "category": "Exchange Online",
     "severity": "Medium",
-    "logic": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 100 distinct requests.",
+    "logic": "Detect high-volume Exchange calendar/contact API requests by actor/app in an hour. Office audit is optional context and may not log equivalent read operations.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Calendar sync produces high request volumes. Audit events may not capture direct contact/calendar reads.",
     "triage": "Verify target users, app purpose, scope and record availability.",
-    "confidence": "Exact token; related workload operation, not per-request proof",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1741,14 +1741,14 @@
     "title": "Mass SharePoint or OneDrive content retrieval",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 100 Requests in one hour.",
+    "logic": "Detect high-volume Graph site/drive API retrieval or enumeration requests (100 per actor/app per hour); optional file access/download audit.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Sync, indexing and backup tools may be high volume.",
     "triage": "Validate actual file access/download records, app identity and data owner.",
-    "confidence": "Exact token; workload association, not exact file/transaction",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1766,17 +1766,17 @@
   },
   {
     "id": "MG64",
-    "title": "Unusual file API response volume",
+    "title": "High file API response volume",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 52,428,800 ResponseBytes in one hour.",
+    "logic": "Detect at least 50 MiB of successful Graph response data from drive/site APIs within one hour. Response bytes are not proof of actual downloads; file audit adds optional corroboration.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "API response volume is not exact downloaded content; baseline by app and workload.",
     "triage": "Check downloaded files, distinct objects and expected business operation.",
-    "confidence": "Exact token; workload association, not exact file/transaction",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1786,7 +1786,7 @@
       "T1530"
     ],
     "watchlist": "",
-    "filename": "MG64-unusual-file-api-response-volume",
+    "filename": "MG64-high-file-api-response-volume",
     "guid": "2a067c61-5153-58d2-8044-deef30a59e59",
     "detection": "queries/MG64.kql",
     "correlation": "correlations/MG64.kql",
@@ -1825,12 +1825,12 @@
     "title": "External sharing permission changes",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time.",
+    "logic": "Match successful Graph file permission/link mutation by exact token to a sharing audit record explicitly identifying a Guest or Partner target; does not assume every sharing operation is external.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
-    "tune": "External destination is not guaranteed by API path; check workload event recipient/domain.",
+    "tune": "External target type may be missing on some sharing records. Review actual recipient, organization and permission; approved guest collaboration is normal.",
     "triage": "Identify recipient, sharing type, link permissions and data sensitivity.",
     "confidence": "Exact token; workload association, not exact file/transaction",
     "period": "P1D",
@@ -1881,14 +1881,14 @@
     "title": "Mass file deletion or modification",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Match the successful Graph resource request to relevant Microsoft 365 audit operations by exact token and time. Require 50 Requests in one hour.",
+    "logic": "Detect 50+ candidate file/item mutation requests in an hour, with optional audit. Review verb, path, actual delta and distinction from list item operations.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Migration and sync jobs can modify large numbers of files.",
     "triage": "Confirm audit result, impacted site/object and restoration availability.",
-    "confidence": "Exact token; workload association, not exact file/transaction",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1937,14 +1937,14 @@
     "title": "Teams chat or channel message collection",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Detect Graph activity on Teams paths; optional token-linked Teams audit is enrichment and not a condition for detection.",
+    "logic": "Detect 50+ Teams message retrieval/list requests per actor/app in an hour; attach token-related Teams audit where recorded.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Teams audit operation coverage varies; verify event names in your tenant. API reads are primary evidence.",
     "triage": "Review target chat/channel IDs and the associated Teams audit if available.",
-    "confidence": "Graph behavior; exact token enrichment where available",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1965,14 +1965,14 @@
     "title": "Mass Teams message posting",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "High",
-    "logic": "Detect Graph activity on Teams paths; optional token-linked Teams audit is enrichment and not a condition for detection.",
+    "logic": "Detect 30+ Teams message-posting Graph requests within an hour, independently of audit availability.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Approved bots and notifications may post frequently; check audit action names.",
     "triage": "Verify posted message content in approved audit workflow and destination/chat scope.",
-    "confidence": "Graph behavior; exact token enrichment where available",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -1993,14 +1993,14 @@
     "title": "Unexpected Teams membership or app installation changes",
     "category": "SharePoint, OneDrive and Teams",
     "severity": "Medium",
-    "logic": "Detect Graph activity on Teams paths; optional token-linked Teams audit is enrichment and not a condition for detection.",
+    "logic": "Detect Graph Teams membership/app installation changes; attach audit evidence where available.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "OfficeActivity"
     ],
     "tune": "Teams provisioning may be routine. Verify supported audit operation names.",
     "triage": "Review target team, membership/integration changes and change authorization.",
-    "confidence": "Graph behavior; exact token enrichment where available",
+    "confidence": "Graph request signal; exact token workload enrichment when present",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -2162,14 +2162,14 @@
     "title": "Unexpected remote device management action",
     "category": "Defense evasion and anomalies",
     "severity": "High",
-    "logic": "Detect successful Graph POST for managed device wipe/retire/restart and similar actions; match Intune audit device action by target ID in properties and time.",
+    "logic": "Match managed device GUID in Graph action path to Intune audit property GUID, within 30 minutes even across hour boundaries.",
     "sources": [
       "MicrosoftGraphActivityLogs",
       "IntuneAuditLogs"
     ],
-    "tune": "Routine helpdesk remote actions, especially sync, may be normal. Bucket alignment can miss boundary events; inspect audit coverage.",
+    "tune": "Validate GUID role and IntuneResult. Sync/restart may be legitimate; HTTP acceptance does not establish execution.",
     "triage": "Verify target device, requestor and action result; accepted HTTP is not device execution proof.",
-    "confidence": "Target/time; audit properties heuristic",
+    "confidence": "Exact GUID occurrence and time; confirm property is target device, not unrelated GUID",
     "period": "P1D",
     "freq": "PT30M",
     "tactics": [
@@ -2247,13 +2247,13 @@
     "title": "Authorization failures followed by successful API access",
     "category": "Defense evasion and anomalies",
     "severity": "High",
-    "logic": "Find 10+ HTTP 401/403 responses for same actor/app/IP followed by a successful request to the same resource family in 30 minutes.",
+    "logic": "For each successful request, find at least ten distinct earlier 401/403 requests from the same actor/app/IP/resource family inside the previous 30 minutes, including adjacent time buckets.",
     "sources": [
       "MicrosoftGraphActivityLogs"
     ],
     "tune": "New deployment retries, expired tokens, least-privilege issues, and rate limits may be common; distinguish 401/403.",
     "triage": "Verify identity, grant changes, sign-in and succeeding scope/roles.",
-    "confidence": "Behavioral / heuristic",
+    "confidence": "Entity/IP/resource-time sequence; no token theft assertion",
     "period": "PT3H",
     "freq": "PT30M",
     "tactics": [

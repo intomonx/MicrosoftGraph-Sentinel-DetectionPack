@@ -1,25 +1,35 @@
-// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
-// TimeGenerated is event time; retain overlap for source delivery latency.
-let G = (window:timespan) {
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
-    | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
-    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
-    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
-             Ok = ResponseStatusCode between (200 .. 299),
-             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
-             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
-             Family = extract(@"^/([^/]+)", 1, Path)
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)
 };
-let Recent = G(3h);
-let Success = Recent | where Ok;
+let Recent=G(3h);
+let Success=Recent | where Ok;
 let CredentialChanges = AuditLogs
 | where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
 | where OperationName has_any ("credential","credentials","secrets","certificate","certificates") or OperationName in~ ("Update application","Update service principal")
 | mv-expand T=TargetResources
 | mv-expand M=T.modifiedProperties
-| extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue)
+| extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue), PropertyName=tostring(M.displayName)
+| where PropertyName has_any ("KeyDescription","PasswordCredentials","KeyCredentials") or PropertyName contains "credential"
 | where NewValue contains "AsymmetricX509Cert"
 | extend Keys=extract_all(@"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})", NewValue)
 | mv-expand K=Keys
@@ -28,6 +38,7 @@ let CredentialChanges = AuditLogs
 | project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType="AsymmetricX509Cert", CredKey;
 let TokenCreds = AADServicePrincipalSignInLogs
 | where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)
+| where ResultType in~ ("0","Success")
 | project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName
 | join kind=inner CredentialChanges on CredKey
 | where AuthTime between (ChangeTime .. ChangeTime + 1d);
@@ -44,7 +55,7 @@ let CorrelationAuth = union isfuzzy=true
 | where TimeGenerated >= ago(7d)
 | extend CtxToken=tostring(column_ifexists("UniqueTokenIdentifier",""))
 | where isnotempty(CtxToken)
-| project CtxToken, CtxAuthTime=TimeGenerated,
+| project CtxToken, CtxAuthTime=coalesce(todatetime(column_ifexists("CreatedDateTime",datetime(null))),TimeGenerated),
     CtxAuthIP=tostring(column_ifexists("IPAddress","")),
     CtxAuthApp=tostring(column_ifexists("AppId","")),
     CtxAuthUser=tostring(column_ifexists("UserPrincipalName","")),
@@ -57,5 +68,5 @@ let CorrelationAuth = union isfuzzy=true
 Hits
 | join kind=leftouter CorrelationAuth on $left.SignInActivityId == $right.CtxToken
 | extend CtxExactTokenMatch=isnotempty(CtxToken),
-    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), IPAddress != CtxAuthIP, bool(null))
+    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), NormalizedIP != coalesce(tostring(parse_ipv6(CtxAuthIP)),CtxAuthIP), bool(null))
 | order by TimeGenerated desc

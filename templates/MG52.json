@@ -24,10 +24,10 @@
       "kind": "Scheduled",
       "properties": {
         "displayName": "MG52 | One app accesses multiple mailboxes",
-        "description": "Correlate successful Graph API activity in the matching mailbox resource path with a relevant Exchange audit operation via shared token and a 60-minute window. Require 10 distinct mailboxcount. Correlation: Exact token; related workload operation, not per-request proof. Tune: Backup, compliance and mail security apps legitimately access many mailboxes.",
+        "description": "Detect a caller/app reading at least ten distinct mailbox path identities in an hour; object-ID/UPN aliasing can overcount. Exact token workload evidence is optional. Correlation: Graph request signal; exact token workload enrichment when present. Tune: Backup, compliance and mail security apps legitimately access many mailboxes.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet WorkloadAudit = OfficeActivity\n| where TimeGenerated >= ago(1d)\n| where isempty(ResultStatus) or ResultStatus in~ (\"Succeeded\",\"Success\",\"True\",\"PartiallySucceeded\")\n| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),\n         WorkSession=tostring(AppAccessContext.AADSessionId)\n| where isnotempty(WorkToken)\n| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,\n          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,\n          WorkDetails=strcat(tostring(Parameters), \" \", tostring(OperationProperties)),\n          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus;\nlet Relevant = WorkloadAudit | where Operation in~ (\"MailItemsAccessed\",\"MessageBind\",\"FolderBind\") ;\nSuccess\n| where RequestMethod =~ \"GET\" and (Path contains \"/messages\" or Path contains \"/mailfolders\")\n| where isnotempty(SignInActivityId)\n| join kind=inner Relevant on $left.SignInActivityId == $right.WorkToken\n| where abs(datetime_diff(\"minute\", TimeGenerated, WorkTime)) <= 60\n| summarize MailboxCount=dcountif(MailboxOwner,isnotempty(MailboxOwner)), WorkOperations=make_set(Operation,20), arg_max(TimeGenerated, *) by AadTenantId, ActorKey, AppId, Bucket=bin(TimeGenerated, 1h)\n| where MailboxCount >= 10\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet WorkloadAudit = OfficeActivity\n| where TimeGenerated >= ago(1d)\n| where isempty(ResultStatus) or ResultStatus in~ (\"Succeeded\",\"Success\",\"True\",\"PartiallySucceeded\")\n| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),\n         WorkSession=tostring(AppAccessContext.AADSessionId)\n| where isnotempty(WorkToken)\n| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,\n          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,\n          WorkDetails=strcat(tostring(Parameters), \" \", tostring(OperationProperties), \" \", tostring(ModifiedProperties)),\n          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus,\n          WorkAuditId=OfficeId, WorkTenant=OrganizationId,\n          WorkApp=tostring(AppAccessContext.ClientAppId),\n          WorkTargetType=TargetUserOrGroupType, WorkTargetName=TargetUserOrGroupName,\n          WorkLabel=SensitivityLabelId, WorkSite=Site_,\n          WorkResourcePath=Site_Url;\nlet EligibleWork = WorkloadAudit | where Operation in~ (\"MailItemsAccessed\",\"MessageBind\",\"FolderBind\");\nlet GraphHits = materialize(Success | where RequestMethod =~ \"GET\" and IsMail and (Path contains \"/messages\" or Path contains \"/mailfolders\") and isnotempty(MailboxKey));\nlet Evidence = GraphHits\n| where isnotempty(SignInActivityId)\n| join kind=inner EligibleWork on $left.SignInActivityId==$right.WorkToken\n| where (isempty(WorkTenant) or isempty(AadTenantId) or WorkTenant =~ AadTenantId) and abs(datetime_diff(\"minute\",TimeGenerated,WorkTime))<=60\n| summarize WorkAuditIds=make_set(WorkAuditId,50),WorkOperations=make_set(Operation,30),LatestWorkTime=max(WorkTime) by AadTenantId,RequestId;\nGraphHits\n| join kind=leftouter Evidence on AadTenantId,RequestId\n| extend HasWorkloadEvidence=isnotnull(LatestWorkTime)\n| summarize MailboxCount=dcount(MailboxKey), MatchedGraphRequests=dcountif(RequestId,HasWorkloadEvidence), arg_max(TimeGenerated,*), MailboxKeys=make_set(MailboxKey,50) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,1h)\n| where MailboxCount>=10\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "P1D",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

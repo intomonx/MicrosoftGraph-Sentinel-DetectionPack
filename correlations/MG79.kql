@@ -1,19 +1,28 @@
-// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
-// TimeGenerated is event time; retain overlap for source delivery latency.
-let G = (window:timespan) {
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
-    | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
-    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
-    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
-             Ok = ResponseStatusCode between (200 .. 299),
-             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
-             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
-             Family = extract(@"^/([^/]+)", 1, Path)
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)
 };
-let Recent = G(3h);
-let Success = Recent | where Ok;
+let Recent=G(3h);
+let Success=Recent | where Ok;
 let AzureWrites=AzureActivity
 | where TimeGenerated>=ago(1d)
 | where ActivityStatusValue in~ ("Success","Succeeded") and OperationNameValue has_any ("write","delete","action")
@@ -35,7 +44,7 @@ let CorrelationAuth = union isfuzzy=true
 | where TimeGenerated >= ago(7d)
 | extend CtxToken=tostring(column_ifexists("UniqueTokenIdentifier",""))
 | where isnotempty(CtxToken)
-| project CtxToken, CtxAuthTime=TimeGenerated,
+| project CtxToken, CtxAuthTime=coalesce(todatetime(column_ifexists("CreatedDateTime",datetime(null))),TimeGenerated),
     CtxAuthIP=tostring(column_ifexists("IPAddress","")),
     CtxAuthApp=tostring(column_ifexists("AppId","")),
     CtxAuthUser=tostring(column_ifexists("UserPrincipalName","")),
@@ -48,5 +57,5 @@ let CorrelationAuth = union isfuzzy=true
 Hits
 | join kind=leftouter CorrelationAuth on $left.SignInActivityId == $right.CtxToken
 | extend CtxExactTokenMatch=isnotempty(CtxToken),
-    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), IPAddress != CtxAuthIP, bool(null))
+    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), NormalizedIP != coalesce(tostring(parse_ipv6(CtxAuthIP)),CtxAuthIP), bool(null))
 | order by TimeGenerated desc

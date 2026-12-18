@@ -27,7 +27,7 @@
         "description": "Match managed identity token issuance, then detect new API root family compared with prior history for the same service principal. Correlation: Exact token plus novelty. Tune: Exclude newly approved workloads; resource family is coarse and does not distinguish subresource.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet MI=AADManagedIdentitySignInLogs|where TimeGenerated >= ago(7d)\n| where isnotempty(UniqueTokenIdentifier)\n| project MIKey=UniqueTokenIdentifier, MITime=TimeGenerated\n| summarize arg_max(MITime,*) by MIKey;\nlet Seen=G(14d)|where Ok and TimeGenerated < ago(3h) and isnotempty(ServicePrincipalId)\n| distinct AadTenantId,ServicePrincipalId,Family;\nlet Known=Seen|distinct AadTenantId,ServicePrincipalId;\nSuccess\n| where isnotempty(SignInActivityId) and isnotempty(Family) and isnotempty(ServicePrincipalId)\n| join kind=inner MI on $left.SignInActivityId == $right.MIKey\n| join kind=inner Known on AadTenantId,ServicePrincipalId\n| join kind=leftanti Seen on AadTenantId,ServicePrincipalId,Family\n| summarize arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,Family\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet MI=AADManagedIdentitySignInLogs|where TimeGenerated >= ago(7d)\n| where isnotempty(UniqueTokenIdentifier) and ResultType in~ (\"0\",\"Success\")\n| project MIKey=UniqueTokenIdentifier, MITime=TimeGenerated\n| summarize arg_max(MITime,*) by MIKey;\nlet Seen=G(14d)|where Ok and TimeGenerated < ago(3h) and isnotempty(ServicePrincipalId)\n| distinct AadTenantId,ServicePrincipalId,Family;\nlet Known=Seen|distinct AadTenantId,ServicePrincipalId;\nSuccess\n| where isnotempty(SignInActivityId) and isnotempty(Family) and isnotempty(ServicePrincipalId)\n| join kind=inner MI on $left.SignInActivityId == $right.MIKey\n| where TimeGenerated >= MITime-5m\n| join kind=inner Known on AadTenantId,ServicePrincipalId\n| join kind=leftanti Seen on AadTenantId,ServicePrincipalId,Family\n| summarize arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,Family\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "P14D",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

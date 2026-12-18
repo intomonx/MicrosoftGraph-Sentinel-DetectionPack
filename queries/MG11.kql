@@ -1,19 +1,28 @@
-// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
-// TimeGenerated is event time; retain overlap for source delivery latency.
-let G = (window:timespan) {
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
-    | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
-    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
-    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
-             Ok = ResponseStatusCode between (200 .. 299),
-             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
-             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
-             Family = extract(@"^/([^/]+)", 1, Path)
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)
 };
-let Recent = G(3h);
-let Success = Recent | where Ok;
+let Recent=G(3h);
+let Success=Recent | where Ok;
 let Changes = AuditLogs
 | where TimeGenerated >= ago(1d)
 | where Result =~ "success" or ResultType =~ "Success"
@@ -25,18 +34,22 @@ let Changes = AuditLogs
          TargetType=tostring(Target.type),
          TargetName=tostring(Target.displayName),
          Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
-| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)
-| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,
+| extend AuditActor=tolower(coalesce(AuditUser,AuditSP,AuditApp))
+| project AuditTime=coalesce(ActivityDateTime,TimeGenerated), AuditId=Id, AuditActor,
           AuditUser, AuditSP, AuditApp, TargetId, TargetType,
           TargetName, Modified, ChangedProperties, Action=OperationName;
-let Relevant=Changes
+let StateEvents=Changes
 | where TargetType =~ "User" and isnotempty(TargetId)
-| mv-expand Property=iff(coalesce(array_length(ChangedProperties),0)>0, ChangedProperties, dynamic([{}]))
-| extend PropName=tostring(Property.displayName), NewStatus=tolower(tostring(Property.newValue))
-| where (Action has "Revoke" or Action contains "Disable account") or (Action =~ "Update user" and PropName =~ "AccountEnabled" and NewStatus has "false")
-| summarize arg_max(AuditTime,*) by AuditId,TargetId;
+| mv-expand P=iff(coalesce(array_length(ChangedProperties),0)>0,ChangedProperties,dynamic([{}]))
+| extend Prop=tostring(P.displayName), NewValue=tolower(tostring(parse_json(tostring(P.newValue))))
+| extend StateAction=case(Action contains "Enable account" or (Prop =~ "AccountEnabled" and NewValue has "true"),"Enabled",
+    Action contains "Disable account" or (Prop =~ "AccountEnabled" and NewValue has "false"),"Disabled",
+    Action has "revoke","Revoked","Other")
+| where StateAction != "Other"
+| summarize arg_max(AuditTime,*) by TargetId,AuditId;
 Success
-| where isnotempty(UserId)
-| join kind=inner Relevant on $left.UserId == $right.TargetId
-| where TimeGenerated between (AuditTime + 60m .. AuditTime + 1d)
+| where isnotempty(UserId) and isnotnull(TokenIssuedAt)
+| join kind=inner StateEvents on $left.UserId == $right.TargetId
+| where AuditTime <= TimeGenerated
 | summarize arg_max(AuditTime,*) by RequestId
+| where StateAction in ("Disabled","Revoked") and TimeGenerated between (AuditTime+60m .. AuditTime+1d) and TokenIssuedAt < AuditTime

@@ -1,26 +1,38 @@
-// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
-// TimeGenerated is event time; retain overlap for source delivery latency.
-let G = (window:timespan) {
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
-    | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
-    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
-    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
-             Ok = ResponseStatusCode between (200 .. 299),
-             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
-             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
-             Family = extract(@"^/([^/]+)", 1, Path)
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)
 };
-let Recent = G(3h);
-let Success = Recent | where Ok;
+let Recent=G(3h);
+let Success=Recent | where Ok;
 let Intune=IntuneAuditLogs|where TimeGenerated>=ago(1d)
 | where OperationName has_any ("wipe","retire","restart","remote lock","reboot","reset","sync")
-| project IntuneTime=TimeGenerated,IntuneAction=OperationName,IntuneActor=Identity,IntuneProperties=Properties,IntuneResult=ResultType;
+| extend AuditDeviceIds=extract_all(@"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",Properties)
+| mv-expand AuditDeviceId=AuditDeviceIds
+| extend AuditDevice=tolower(tostring(AuditDeviceId))
+| project IntuneTime=TimeGenerated,IntuneAction=OperationName,IntuneActor=Identity,IntuneResult=ResultType,AuditDevice
+| where isnotempty(AuditDevice);
 Success
 | where RequestMethod =~ "POST" and Path matches regex @"^/devicemanagement/manageddevices/[^/]+/(wipe|retire|rebootnow|remotelock|resetpasscode|syncdevice|cleanwindowsdevice)(/|$)"
-| extend TargetDevice=extract(@"^/devicemanagement/manageddevices/([^/]+)",1,Path), JoinBucket=bin(TimeGenerated,1h)
-| join kind=inner (Intune|extend JoinBucket=bin(IntuneTime,1h)) on JoinBucket
-| where isnotempty(TargetDevice) and IntuneProperties contains TargetDevice
-| where abs(datetime_diff("minute",TimeGenerated,IntuneTime)) <= 30
+| extend TargetDevice=extract(@"^/devicemanagement/manageddevices/([^/]+)",1,Path)
+| join kind=inner Intune on $left.TargetDevice==$right.AuditDevice
+| where abs(datetime_diff("minute",TimeGenerated,IntuneTime))<=30
 | summarize arg_max(IntuneTime,*) by RequestId

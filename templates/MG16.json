@@ -27,7 +27,7 @@
         "description": "Extract new credential key GUIDs from successful Entra audit changes with password/secret markers; match the sign-in credential key, then exact Graph token. Correlation: Exact key and token where populated. Tune: Check actual modifiedProperties format; password rotations are expected. Marker is tenant-schema dependent.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet CredentialChanges = AuditLogs\n| where TimeGenerated >= ago(1d) and (Result =~ \"success\" or ResultType =~ \"Success\")\n| where OperationName has_any (\"credential\",\"credentials\",\"secrets\",\"certificate\",\"certificates\") or OperationName in~ (\"Update application\",\"Update service principal\")\n| mv-expand T=TargetResources\n| mv-expand M=T.modifiedProperties\n| extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue)\n| where NewValue contains \"Password\"\n| extend Keys=extract_all(@\"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\", NewValue)\n| mv-expand K=Keys\n| extend CredKey=tolower(tostring(K))\n| where isnotempty(CredKey) and OldValue !contains CredKey\n| project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType=\"Password\", CredKey;\nlet TokenCreds = AADServicePrincipalSignInLogs\n| where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)\n| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName\n| join kind=inner CredentialChanges on CredKey\n| where AuthTime between (ChangeTime .. ChangeTime + 1d);\nSuccess\n| where isnotempty(SignInActivityId)\n| join kind=inner TokenCreds on $left.SignInActivityId == $right.AuthToken\n| where TimeGenerated >= AuthTime - 5m\n| summarize arg_max(ChangeTime,*) by RequestId\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet CredentialChanges = AuditLogs\n| where TimeGenerated >= ago(1d) and (Result =~ \"success\" or ResultType =~ \"Success\")\n| where OperationName has_any (\"credential\",\"credentials\",\"secrets\",\"certificate\",\"certificates\") or OperationName in~ (\"Update application\",\"Update service principal\")\n| mv-expand T=TargetResources\n| mv-expand M=T.modifiedProperties\n| extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue), PropertyName=tostring(M.displayName)\n| where PropertyName has_any (\"KeyDescription\",\"PasswordCredentials\",\"KeyCredentials\") or PropertyName contains \"credential\"\n| where NewValue contains \"Password\"\n| extend Keys=extract_all(@\"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\", NewValue)\n| mv-expand K=Keys\n| extend CredKey=tolower(tostring(K))\n| where isnotempty(CredKey) and OldValue !contains CredKey\n| project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType=\"Password\", CredKey;\nlet TokenCreds = AADServicePrincipalSignInLogs\n| where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)\n| where ResultType in~ (\"0\",\"Success\")\n| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName\n| join kind=inner CredentialChanges on CredKey\n| where AuthTime between (ChangeTime .. ChangeTime + 1d);\nSuccess\n| where isnotempty(SignInActivityId)\n| join kind=inner TokenCreds on $left.SignInActivityId == $right.AuthToken\n| where TimeGenerated >= AuthTime - 5m\n| summarize arg_max(ChangeTime,*) by RequestId\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "P1D",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

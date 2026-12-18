@@ -24,10 +24,10 @@
       "kind": "Scheduled",
       "properties": {
         "displayName": "MG78 | Unexpected remote device management action",
-        "description": "Detect successful Graph POST for managed device wipe/retire/restart and similar actions; match Intune audit device action by target ID in properties and time. Correlation: Target/time; audit properties heuristic. Tune: Routine helpdesk remote actions, especially sync, may be normal. Bucket alignment can miss boundary events; inspect audit coverage.",
+        "description": "Match managed device GUID in Graph action path to Intune audit property GUID, within 30 minutes even across hour boundaries. Correlation: Exact GUID occurrence and time; confirm property is target device, not unrelated GUID. Tune: Validate GUID role and IntuneResult. Sync/restart may be legitimate; HTTP acceptance does not establish execution.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Intune=IntuneAuditLogs|where TimeGenerated>=ago(1d)\n| where OperationName has_any (\"wipe\",\"retire\",\"restart\",\"remote lock\",\"reboot\",\"reset\",\"sync\")\n| project IntuneTime=TimeGenerated,IntuneAction=OperationName,IntuneActor=Identity,IntuneProperties=Properties,IntuneResult=ResultType;\nSuccess\n| where RequestMethod =~ \"POST\" and Path matches regex @\"^/devicemanagement/manageddevices/[^/]+/(wipe|retire|rebootnow|remotelock|resetpasscode|syncdevice|cleanwindowsdevice)(/|$)\"\n| extend TargetDevice=extract(@\"^/devicemanagement/manageddevices/([^/]+)\",1,Path), JoinBucket=bin(TimeGenerated,1h)\n| join kind=inner (Intune|extend JoinBucket=bin(IntuneTime,1h)) on JoinBucket\n| where isnotempty(TargetDevice) and IntuneProperties contains TargetDevice\n| where abs(datetime_diff(\"minute\",TimeGenerated,IntuneTime)) <= 30\n| summarize arg_max(IntuneTime,*) by RequestId\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet Intune=IntuneAuditLogs|where TimeGenerated>=ago(1d)\n| where OperationName has_any (\"wipe\",\"retire\",\"restart\",\"remote lock\",\"reboot\",\"reset\",\"sync\")\n| extend AuditDeviceIds=extract_all(@\"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\",Properties)\n| mv-expand AuditDeviceId=AuditDeviceIds\n| extend AuditDevice=tolower(tostring(AuditDeviceId))\n| project IntuneTime=TimeGenerated,IntuneAction=OperationName,IntuneActor=Identity,IntuneResult=ResultType,AuditDevice\n| where isnotempty(AuditDevice);\nSuccess\n| where RequestMethod =~ \"POST\" and Path matches regex @\"^/devicemanagement/manageddevices/[^/]+/(wipe|retire|rebootnow|remotelock|resetpasscode|syncdevice|cleanwindowsdevice)(/|$)\"\n| extend TargetDevice=extract(@\"^/devicemanagement/manageddevices/([^/]+)\",1,Path)\n| join kind=inner Intune on $left.TargetDevice==$right.AuditDevice\n| where abs(datetime_diff(\"minute\",TimeGenerated,IntuneTime))<=30\n| summarize arg_max(IntuneTime,*) by RequestId\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "P1D",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },

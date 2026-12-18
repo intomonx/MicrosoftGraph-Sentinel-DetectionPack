@@ -24,10 +24,10 @@
       "kind": "Scheduled",
       "properties": {
         "displayName": "MG81 | Authorization failures followed by successful API access",
-        "description": "Find 10+ HTTP 401/403 responses for same actor/app/IP followed by a successful request to the same resource family in 30 minutes. Correlation: Behavioral / heuristic. Tune: New deployment retries, expired tokens, least-privilege issues, and rate limits may be common; distinguish 401/403.",
+        "description": "For each successful request, find at least ten distinct earlier 401/403 requests from the same actor/app/IP/resource family inside the previous 30 minutes, including adjacent time buckets. Correlation: Entity/IP/resource-time sequence; no token theft assertion. Tune: New deployment retries, expired tokens, least-privilege issues, and rate limits may be common; distinguish 401/403.",
         "enabled": "[parameters('enabled')]",
         "severity": "High",
-        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Failures=Recent|where ResponseStatusCode in (401,403) and isnotempty(IPAddress) and isnotempty(Family)\n| summarize Failures=dcount(RequestId),LastFailure=max(TimeGenerated) by AadTenantId,ActorKey,AppId,IPAddress,Family,Bucket=bin(TimeGenerated,30m)\n| where Failures>=10;\nSuccess\n| where isnotempty(IPAddress)\n| join kind=inner Failures on AadTenantId,ActorKey,AppId,IPAddress,Family\n| where TimeGenerated between (LastFailure .. LastFailure+30m)\n| summarize arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,IPAddress,Family,Bucket\n",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nlet Failures=Recent\n| where ResponseStatusCode in (401,403) and isnotempty(IPAddress) and isnotempty(Family)\n| project AadTenantId,ActorKey,AppId,NormalizedIP,Family,FailureTime=TimeGenerated,FailureId=RequestId\n| extend CandidateBucket=pack_array(bin(FailureTime,30m),bin(FailureTime,30m)+30m)\n| mv-expand CandidateBucket to typeof(datetime);\nSuccess\n| where isnotempty(IPAddress)\n| extend CandidateBucket=bin(TimeGenerated,30m)\n| join kind=inner Failures on AadTenantId,ActorKey,AppId,NormalizedIP,Family,CandidateBucket\n| where FailureTime between (TimeGenerated-30m .. TimeGenerated) and FailureTime < TimeGenerated\n| summarize Failures=dcount(FailureId), LastFailure=max(FailureTime), arg_max(TimeGenerated,*) by AadTenantId,RequestId\n| where Failures>=10\n",
         "queryFrequency": "PT30M",
         "queryPeriod": "PT3H",
         "triggerOperator": "GreaterThan",
@@ -46,18 +46,13 @@
         "incidentConfiguration": {
           "createIncident": true,
           "groupingConfiguration": {
-            "enabled": true,
+            "enabled": false,
             "reopenClosedIncident": false,
             "lookbackDuration": "PT3H",
-            "matchingMethod": "Selected",
-            "groupByEntities": [
-              "Account",
-              "IP"
-            ],
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
             "groupByAlertDetails": [],
-            "groupByCustomDetails": [
-              "AppId"
-            ]
+            "groupByCustomDetails": []
           }
         },
         "entityMappings": [
@@ -67,6 +62,10 @@
               {
                 "identifier": "AadUserId",
                 "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
               }
             ]
           },
