@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+exports/
+/deploy-all.json
+/manifest.csv

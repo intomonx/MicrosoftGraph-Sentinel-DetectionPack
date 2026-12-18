@@ -1,5 +1,6 @@
 """Offline structural checks only; does not parse KQL semantics or contact Azure."""
 import json,re,uuid,sys
+from export_pack import aggregate_template
 from pathlib import Path
 P=Path(__file__).resolve().parent
 m=json.loads((P/'manifest.json').read_text())
@@ -34,10 +35,13 @@ assert len(set(r['guid'] for r in m))==85
 assert len(list((P/'templates').glob('*.json')))==85
 assert len(list((P/'queries').glob('*.kql')))==85
 assert len(list((P/'correlations').glob('*.kql')))==85
-aggregate=json.loads((P/'deploy-all.json').read_text())
+aggregate=aggregate_template(m)
 assert len(aggregate['resources'])==85
 assert aggregate['parameters']['enabled']['defaultValue'] is False
 queries=set()
+normalized=set()
+correlations=set()
+readme=(P/"README.md").read_text()
 for i,r in enumerate(m):
     path=P/r['template']; data=json.loads(path.read_text());q=(P/r['detection']).read_text();cq=(P/r['correlation']).read_text()
     assert data['parameters']['enabled']['defaultValue'] is False
@@ -52,6 +56,11 @@ for i,r in enumerate(m):
     assert 300<=seconds(props['queryFrequency'])<=seconds(props['queryPeriod'])<=14*86400
     assert q not in queries
     queries.add(q)
+    signature=re.sub(r"\s+"," ",re.sub(r"^\s*//.*$","",q,flags=re.M)).strip()
+    assert signature not in normalized, (r["id"],"duplicate detection query")
+    normalized.add(signature)
+    assert cq not in correlations, (r["id"],"duplicate correlation query")
+    correlations.add(cq)
     assert "MicrosoftGraphActivityLogs" in q and "TimeGenerated" in q
     assert "let Hits = materialize(" in cq and "CorrelationAuth" in cq
     prefix,final=q.rsplit(';\n',1)
@@ -64,12 +73,18 @@ for i,r in enumerate(m):
     for query in (q,cq):
         try:balanced(query)
         except AssertionError as e:raise AssertionError(f"{r['id']} lexical balance: {e}")
-    assert f'<a id="{r["id"].lower()}"></a>' in (P/'README.md').read_text()
+    assert readme.count(f'<a id="{r["id"].lower()}"></a>')==1
+    assert readme.count(f']({r["template"]})')==1
+    assert readme.count(f']({r["detection"]})')==1
+    assert readme.count(f']({r["correlation"]})')==1
+    assert q.strip() not in readme
+    assert cq.strip() not in readme
 assert len(re.findall(r"^\| MG\d{2} \|", (P/"REVIEW.md").read_text(),re.M))==85
 assert (P/"README.md").stat().st_size<500*1024
-assert (P/"docs"/"CORRELATION-CATALOG.md").stat().st_size<500*1024
+assert (P/"docs"/"CORRELATION-CATALOG.md").stat().st_size<1024
 print('PASS: 85 unique use cases, 85 JSON scheduled-rule templates, 85 detection KQL and 85 authentication correlation KQL files.')
-print('PASS: manifest IDs, deterministic GUIDs, exact query embedding, aggregate/individual equivalence and disabled defaults.')
+print('PASS: manifest IDs, deterministic GUIDs, exact query embedding, on-demand aggregate/individual equivalence and disabled defaults.')
+print('PASS: no exact normalized detection duplicates or identical correlation queries; one README section/link set per rule, no full per-rule query copies.')
 print('PASS: supported severity enum, 5m-14d schedule bounds, declared source/watchlist presence, README anchors and lexical balance.')
 print('LIMITATION: no live Azure subscription or Kusto language service; no ARM provider validation, KQL compile/runtime, source availability, permission, alert grouping, or detection-efficacy testing performed.')
 print('Review all 85 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.')

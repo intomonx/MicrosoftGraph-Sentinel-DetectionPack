@@ -1,5 +1,5 @@
 from pathlib import Path
-import json, uuid, csv, re, zipfile, hashlib
+import json, uuid, re
 P=Path(__file__).resolve().parent
 ROOT=P.parent
 RULES=[]
@@ -774,46 +774,40 @@ for r in RULES:
     write(P/'queries'/f"{r['id']}.kql",r['query'])
     write(P/'correlations'/f"{r['id']}.kql",corr)
     dump(P/'templates'/f"{r['id']}.json",template([resource(r)]))
-dump(P/'deploy-all.json',template([resource(r) for r in RULES]))
 dump(P/'parameters.example.json',{'$schema':'https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#','contentVersion':'1.0.0.0','parameters':{'workspaceName':{'value':'replace-with-workspace-name'},'enabled':{'value':False}}})
 manifest=[]
 for r in RULES:
     manifest.append({k:v for k,v in r.items() if k not in ('query','correlation')}|{'guid':uuid_for(r['id']),'sources':['MicrosoftGraphActivityLogs']+r['sources'],'detection':f"queries/{r['id']}.kql",'correlation':f"correlations/{r['id']}.kql",'template':f"templates/{r['id']}.json"})
 dump(P/'manifest.json',manifest)
-with (P/'manifest.csv').open('w',newline='',encoding='utf-8-sig') as f:
-    keys=['id','title','category','severity','sources','confidence','period','freq','tactics','techniques','watchlist','guid','template','detection','correlation','logic','tune','triage']
-    w=csv.DictWriter(f,fieldnames=keys,extrasaction='ignore');w.writeheader()
-    for r in manifest:w.writerow({k:('; '.join(v) if isinstance(v,list) else v) for k,v in r.items()})
 for alias,desc in [('MGPriorityIdentities','Add privileged and executive identity object IDs AND normalized mailbox UPNs'),('MGPrivilegedGroups','Add Entra object IDs of groups that are role-assignable or privileged'),('MGAIApps','Add client/application IDs of AI tools and agents; use appId, not service principal object ID'),('MGPublisherRiskApps','Add only reviewed OAuth client application IDs with unverified or otherwise risky publishers from Entra or Defender app governance inventory. Refresh regularly; absence does not mean unverified.')]:
     write(P/'watchlists'/f'{alias}.csv','Key,Description\n00000000-0000-0000-0000-000000000000,EXAMPLE ONLY - replace or remove before import\n')
     write(P/'watchlists'/f'{alias}.md',f'# {alias}\n\n{desc}. Set **Key** as the Sentinel watchlist search key. Remove the dummy entry. No rule is enabled by importing this file. Placeholder zero GUIDs are never matched by the rules.\n')
 
-# Documentation. Each rule includes the fully self-contained detection KQL and
-# link to the fully self-contained rule-specific auth correlation query.
+# Documentation. Each rule links to self-contained detection, correlation and ARM files.
 header='''# Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 1.1.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 1.2.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
-> Status: **engineering candidates, disabled by default**. This pack implements 85 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 85 separate ARM templates plus an optional aggregate template; review the [v1.1 audit report](REVIEW.md) before using a rule.  a deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
+> Status: **engineering candidates, disabled by default**. This pack implements 85 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 85 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
 ## Contents
 
 - [Architecture and prerequisites](#architecture-and-prerequisites)
 - [Native correlation model](#native-correlation-model)
 - [Deployment and testing](#deployment-and-testing)
-- [Rule catalogue and full KQL](#rule-catalogue-and-full-kql)
+- [Rule catalogue and KQL links](#rule-catalogue-and-kql-links)
 - [Additional native correlation pivots](#additional-native-correlation-pivots)
 - [References](#references)
 
 ### Directory layout
 
 ```text
-README.md                    Full operational documentation, rule explanations and KQL
-manifest.json / manifest.csv Coverage, source dependencies and rule metadata
+README.md                    Operational documentation, all 85 explanations and KQL links
+manifest.json                Machine-readable rule inventory and metadata
 queries/MG01.kql ... MG85.kql
 correlations/MG01.kql ... MG85.kql  Full detection + token-linked sign-in investigator
 templates/MG01.json ... MG85.json   Individual ARM deployments
-deploy-all.json                     Optional aggregate ARM deployment (85 resources)
+export_pack.py                     Generate aggregate ARM and CSV inventory on demand
 parameters.example.json             Existing workspace parameter example
 deploy.py                           Optional guarded Azure CLI deployment helper
 watchlists/                         Four example inventory CSVs + setup notes
@@ -823,7 +817,7 @@ REVIEW.md                           Detailed v1.1 rule-by-rule audit
 schema-snapshot.json                Published source column names/types, date and provenance
 test_review.py                      Offline source contracts and synthetic regression cases
 live_validate.py                    Opt-in query validation in your Azure workspace
-docs/CORRELATION-CATALOG.md         Full per-rule correlation KQL in one document
+docs/CORRELATION-CATALOG.md         Redirect to the consolidated catalogue
 review_rules.py                     Reproducible v1.1 corrections
 build.py                            Reproducible source generator
 ```
@@ -897,7 +891,15 @@ Alternatively use Azure Portal **Deploy a custom template** and load a file. ARM
 
 **3. Start small.** Deploy a tested subset, review incidents and costs, then manually enable after change approval. For one validated rule only, set `enabled=true` explicitly in its template parameters or enable through Sentinel. Applying a disabled template again can disable an existing enabled rule.
 
-**4. Optional full deployment.** `deploy-all.json` contains all 85 rules and defaults to disabled. Do not deploy it unless the entire pack's dependencies are confirmed available; provider/query checks may reject missing dependencies even when disabled. Individual templates are recommended for tenant-specific selection. No tenant has been accessed or altered during creation of this pack.
+**4. Optional full deployment.** Generate the aggregate ARM and/or CSV inventory locally from the maintained individual files. Bulk exports are no longer checked in as duplicate data. No Azure action is performed by the exporter.
+
+```bash
+python3 export_pack.py --format all
+# exports/deploy-all.json
+# exports/manifest.csv
+```
+
+The generated `exports/deploy-all.json` contains all 85 rules and defaults to disabled. Do not deploy it unless the entire pack's dependencies are confirmed available; provider/query checks may reject missing dependencies even when disabled. Individual templates are recommended for tenant-specific selection. No tenant has been accessed or altered during creation of this pack.
 
 **5. Confirm and monitor.** In Sentinel Analytics, confirm installed names and state, validate schemas, run a small authorized test, verify alert entity mappings and grouping. Review disabled rules and gaps. Export current templates before modifying deployed rules.
 
@@ -905,18 +907,22 @@ Alternatively use Azure Portal **Deploy a custom template** and load a file. ARM
 
 First validate rules MG01–05, MG09–10, MG13–17, MG21, MG39–42, MG46–49, MG55–56, MG58, MG63, MG68 and MG73. Start with token/session or confirmed audit evidence; baseline behavioral volume before production. In-app governance built-in detections cover suspicious Graph mail/data/Teams activity and credential-change anomalies; correlate their alerts rather than treating independent detections as entirely separate incidents.
 
-## Rule catalogue and full KQL
+<a id="rule-catalogue-and-full-kql"></a>
+## Rule catalogue and KQL links
 
-Every candidate is paired with an individual ARM JSON deployment, an unmodified KQL detection and a complete secondary authentication correlation KQL. Detection queries are embedded below for portability. All detection queries are embedded below. For complete per-rule authentication correlation KQL, see [the correlation catalogue](docs/CORRELATION-CATALOG.md) or the individual KQL file linked under each detection. The separate catalogue prevents GitHub truncating the README beyond 500 KiB. Additional native event joins already present in detection KQL are explicitly described. Source lists below are detection dependencies; the optional auth enrichment also needs at least one Entra sign-in source. `Watchlist:` marks tenant-configured data, not a log table.
+Each rule has exactly one maintained detection KQL file, one self-contained native authentication correlation KQL file, and one individual ARM template. Open the linked files for complete, ready-to-copy queries. The template embeds the detection as required by ARM; that representation and the self-contained correlation are intentionally retained. No query body is copied into the per-rule Markdown sections. Additional native event joins already present in detection KQL are described in each rationale and source dependency list.
+
+**Common validation:** inspect matched request ID, actor/token and source-specific event; confirm operation/target; test a known benign and approved positive case. Do not enable a rule if a query fails, a dependency is absent, or the signal cannot be distinguished from expected activity.
+
+**Common authentication enrichment:** each correlation file joins the representative Graph row's case-sensitive `SignInActivityId` to the native sign-in token. Unmatched Graph rows are retained and labelled. See [the shared enrichment KQL](#a-shared-authentication-enrichment-used-in-every-per-rule-correlation-file). Optional auth enrichment requires at least one Entra sign-in source; `Watchlist:` marks tenant-configured data, not a log table.
+
+**Duplicate data versus complementary signals:** the 85 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 85 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
 
 '''
 readme=[header]
 for catname in CATS:
-    readme.append(f'### {catname}\n\n| ID | Candidate | Severity | Extra detection dependencies |\n|---|---|---|---|\n')
-    for r in RULES:
-        if r['category']==catname:
-            readme.append(f"| [{r['id']}](#{r['id'].lower()}) | {r['title']} | {r['severity']} | {', '.join(r['sources']) or 'Graph only'} |\n")
-    readme.append('\n')
+    readme.append(f'### {catname}\n\n')
+    readme.append(' · '.join(f"[{r['id']}](#{r['id'].lower()})" for r in RULES if r['category']==catname)+'\n\n')
     for r in RULES:
         if r['category']!=catname:continue
         id=r['id']; src=['MicrosoftGraphActivityLogs']+r['sources']
@@ -931,18 +937,7 @@ for catname in CATS:
 - **Detection rationale:** {r['logic']}
 - **Tuning / false positives / coverage:** {r['tune']}
 - **Analyst investigation:** {r['triage']}
-- **Validation before deployment:** inspect the matched request ID, actor/token and source-specific event; confirm the actual operation and target, test a known benign case and an authorized positive case or representative fixture. Do not enable if the query fails, a dependency is unavailable or the signal cannot be distinguished from expected activity.
-- **Deployment / query / correlation:** [ARM JSON](templates/{id}.json) · [Detection KQL](queries/{id}.kql) · [Full native authentication correlation KQL](correlations/{id}.kql).
-
-**Detection and native source correlation KQL**
-
-```kusto
-{r['query'].rstrip()}
-```
-
-The optional correlation file adds exact-token authentication context to the detection output; for this rule the representative Graph query row carries the source `SignInActivityId`, used for the native join. Token values are case-sensitive. Missing matches are retained and explicitly labelled.
-
-**Full authentication correlation KQL:** [open standalone correlation query](correlations/{id}.kql).
+- **Files:** [ARM JSON](templates/{id}.json) · [Detection KQL](queries/{id}.kql) · [Native authentication correlation KQL](correlations/{id}.kql).
 
 ''')
 readme.append('''## Additional native correlation pivots
@@ -1141,9 +1136,9 @@ readme.append('\n### Table references\n\n')
 for title,url in SOURCELINKS.items():readme.append(f'- [{title}]({url})\n')
 readme.append('\n### Validation statement\n\nLocal checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 19 Azure Monitor tables, and synthetic route/permission/regression assertions. These Python tests do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.\n')
 write(P/'README.md',''.join(readme))
-corrdoc=['# Complete authentication correlation catalogue\n\nReturn to the [detection catalogue](../README.md). Each example reproduces the corresponding detection and adds exact token authentication context. No rules are enabled here.\n\n']
-for r in RULES:
-    rid=r['id']
-    corrdoc.append(f"## {rid} — {r['title']}\n\n[Standalone query](../correlations/{rid}.kql) · [Detection](../README.md#{rid.lower()})\n\n```kusto\n{r['correlation'].rstrip()}\n```\n\n")
-write(P/'docs'/'CORRELATION-CATALOG.md',''.join(corrdoc))
-
+# Retain the old documentation path as a small redirect for existing links.
+write(P/'docs'/'CORRELATION-CATALOG.md',
+      '# Correlation catalogue moved\n\n'
+      'All 85 explanations and native correlation query links are now in the '
+      '[single detection catalogue](../README.md#rule-catalogue-and-kql-links). '
+      'The complete executable queries remain in [correlations/](../correlations/).\n')

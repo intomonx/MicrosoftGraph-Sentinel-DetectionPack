@@ -1,5 +1,6 @@
 """Static schema contracts and synthetic semantic regression tests; not KQL execution."""
-import csv, ipaddress, json, re, unittest
+import csv, io, ipaddress, json, re, unittest
+from export_pack import export_csv, aggregate_template
 from pathlib import Path
 from urllib.parse import urlsplit
 from review_rules import PERM_REGEX, HIGH_PERMS
@@ -103,9 +104,15 @@ class Review(unittest.TestCase):
             self.assertIn('join kind=leftouter Evidence',Q(n))
             self.assertIn('HasWorkloadEvidence',Q(n))
         self.assertLess((P/'README.md').stat().st_size,500*1024)
-        self.assertLess((P/'docs'/'CORRELATION-CATALOG.md').stat().st_size,500*1024)
+        self.assertLess((P/'docs'/'CORRELATION-CATALOG.md').stat().st_size,1024)
     def test_manifest_and_guid_consistency(self):
-        with (P/'manifest.csv').open(encoding='utf-8-sig',newline='') as f:rows=list(csv.DictReader(f))
+        buffer=io.StringIO(newline='')
+        export_csv(list(M.values()), buffer)
+        buffer.seek(0)
+        rows=list(csv.DictReader(buffer))
+        bulk=aggregate_template(list(M.values()))
+        self.assertEqual(len(bulk['resources']),85)
+        self.assertEqual(len({r['name'] for r in bulk['resources']}),85)
         self.assertEqual(len(rows),85)
         self.assertEqual({x['id'] for x in rows},set(M))
         self.assertEqual(len({m['guid'] for m in M.values()}),85)

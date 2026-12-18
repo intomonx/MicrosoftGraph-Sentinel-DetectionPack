@@ -1,6 +1,14 @@
-# Detection pack engineering review — v1.1.0
+# Detection pack engineering review — v1.1.0 and v1.2.0
 
 Reviewed 2026-12-18. All 85 candidate IDs and deterministic Sentinel analytics-rule GUIDs are retained. The repository's original pack is not a Microsoft-supported solution. This revision audits structure, documented schemas and detection semantics; no live tenant was accessible.
+
+## v1.2 deduplication update
+
+- All 85 IDs, 85 detection KQL files, 85 native correlation KQL files and 85 individual ARM templates are byte-identical to v1.1.
+- Exact detection duplicate check: zero groups after stripping whole-line comments and normalizing whitespace. Exact correlation duplicate check: zero groups. Differing predicates may detect the same incident, but none were removed merely because their subjects overlap.
+- Consolidated detailed rationale and links into the README. Moved repeated validation instructions and shared enrichment explanation to one section. Removed all copied full per-rule KQL from Markdown; the previous correlation-catalogue path is a short redirect.
+- Removed the checked-in aggregate ARM and CSV mirror. `python3 export_pack.py --format all` regenerates both from the individual templates and the canonical JSON inventory. Both exports are validated in memory; `exports/` is ignored. Individual ARM and self-contained correlation KQL intentionally repeat required detection logic, because each must remain independently usable.
+- This is repository deduplication, not a live Azure log cleanup or cross-rule alert-suppression change. The existing request-ID normalization/deduplication remains unchanged. Scheduled overlap and complementary signals may still create repeated alerts.
 
 ## Verification scope
 
@@ -28,7 +36,7 @@ Schema data in schema-snapshot.json consists only of published names/types and U
 5. Replace the assumed Log Analytics OAuthAppInfo dependency in MG25 with a reviewed native Sentinel watchlist, with Defender-native inventory seed guidance. The fourth watchlist explicitly excludes the example zero GUID, as do existing watchlists.
 6. Fix IP indicator validity and exact-IP canonicalization, authorization-failure chronology across bucket boundaries, typed Intune device GUID matching, result-state handling, credential marker/property checks, and active historical baseline bucket boundaries.
 7. Set cross-execution incident grouping disabled to avoid merging unrelated actor sets; keep one alert per rule execution and disabled initial state. All query times and frequencies remain initial recommendations. Repeated lookbacks can create duplicates. No automatic deployment or enabling occurs.
-8. GitHub truncates root README at 500 KiB. The README retains all use cases, rationale and complete detection KQL; full native authentication KQL is also in docs/CORRELATION-CATALOG.md and per-rule files. Both Markdown files independently stay below the rendering threshold.
+8. GitHub truncates root README at 500 KiB. The v1.1 split catalogue was superseded by the v1.2 consolidated README with per-rule KQL links and no copied full rule bodies.
 
 ## Individual rule review
 
