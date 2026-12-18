@@ -3,3 +3,5 @@ __pycache__/
 exports/
 /deploy-all.json
 /manifest.csv
+checks/KqlCheck/bin/
+checks/KqlCheck/obj/

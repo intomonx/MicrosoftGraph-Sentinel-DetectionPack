@@ -18,3 +18,13 @@ jobs:
       - run: git diff --exit-code && test -z "$(git status --porcelain)"
       - run: python3 export_pack.py --format all && python3 export_pack.py --format repeat-group
       - run: python3 live_validate.py --workspace-id 00000000-0000-0000-0000-000000000000 --subscription offline --rule MG100
+  kql:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: python3 export_pack.py --format repeat-group
+      - run: dotnet run --project checks/KqlCheck --configuration Release

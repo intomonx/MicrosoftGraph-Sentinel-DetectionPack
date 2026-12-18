@@ -7,5 +7,5 @@ MicrosoftGraphActivityLogs
     P99DelayMinutes=percentile(datetime_diff("second",ingestion_time(),TimeGenerated)/60.0,99),
     MissingRequestId=countif(isempty(RequestId)), MissingActor=countif(isempty(UserId) and isempty(ServicePrincipalId) and isempty(AppId)),
     MissingSignInId=countif(isempty(SignInActivityId)), ResourceTenants=make_set(AadTenantId,100)
-| extend MinutesSinceLastEvent=datetime_diff("minute",now(),LastEvent),
-    Health=case(Events==0,"No events in 24h; inspect connector",P95DelayMinutes>120,"High ingestion delay",MinutesSinceLastEvent>180,"Quiet/stale; investigate","Recent activity")
+| extend MinutesSinceLastEvent=datetime_diff("minute",now(),LastEvent)
+| extend Health=case(Events==0,"No events in 24h; inspect connector",P95DelayMinutes>120,"High ingestion delay",MinutesSinceLastEvent>180,"Quiet/stale; investigate","Recent activity")
