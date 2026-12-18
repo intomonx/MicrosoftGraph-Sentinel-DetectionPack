@@ -1,0 +1,215 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "playbookName": {
+      "type": "string",
+      "defaultValue": "Graph-Incident-Enrichment-Disabled"
+    },
+    "location": {
+      "type": "string",
+      "defaultValue": "[resourceGroup().location]"
+    },
+    "workspaceResourceId": {
+      "type": "string"
+    },
+    "workspaceCustomerId": {
+      "type": "string"
+    },
+    "resourceTenantId": {
+      "type": "string"
+    },
+    "sentinelConnectionResourceId": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel API connection resource ID, configured for this workflow managed identity."
+      }
+    },
+    "writeComment": {
+      "type": "bool",
+      "defaultValue": false
+    }
+  },
+  "variables": {
+    "queryTemplate": "// Placeholder replaced with base64-encoded incident GUID by the workflow.\n// Use only aggregate counts, not request URIs or user identifiers in incident comments.\nlet IncidentId=base64_decode_tostring(\"__INCIDENT_B64__\");\nlet ExpectedTenant=base64_decode_tostring(\"__TENANT_B64__\");\nlet IncidentAlerts=SecurityIncident\n| where TimeGenerated>=ago(7d) and IncidentName =~ IncidentId\n| summarize arg_max(TimeGenerated,*) by IncidentName\n| mv-expand AlertId=AlertIds to typeof(string)\n| where isnotempty(AlertId) | distinct AlertId;\nlet Accounts=SecurityAlert\n| where TimeGenerated>=ago(7d)\n| join kind=inner IncidentAlerts on $left.SystemAlertId==$right.AlertId\n| mv-expand E=parse_json(Entities)\n| where tostring(E.Type) =~ \"account\"\n| extend AccountKey=tolower(tostring(E.AadUserId)), EntityTenant=tolower(tostring(E.AadTenantId))\n| where isnotempty(AccountKey) and (isempty(EntityTenant) or EntityTenant =~ ExpectedTenant)\n| distinct AccountKey;\nMicrosoftGraphActivityLogs\n| where TimeGenerated>=ago(1d) and AadTenantId =~ ExpectedTenant and isnotempty(RequestId) and isnotempty(UserId)\n| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId\n| extend AccountKey=tolower(UserId)\n| join kind=inner Accounts on AccountKey\n| summarize Requests=count(),Successful=countif(ResponseStatusCode between (200..299)),\n    Writes=countif(RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\")),DistinctApps=dcount(AppId),LastRequest=max(TimeGenerated)\n"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Logic/workflows",
+      "apiVersion": "2019-05-01",
+      "name": "[parameters('playbookName')]",
+      "location": "[parameters('location')]",
+      "identity": {
+        "type": "SystemAssigned"
+      },
+      "properties": {
+        "state": "Disabled",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "type": "Object",
+              "defaultValue": {}
+            },
+            "workspaceResourceId": {
+              "type": "String"
+            },
+            "workspaceCustomerId": {
+              "type": "String"
+            },
+            "resourceTenantId": {
+              "type": "String"
+            },
+            "writeComment": {
+              "type": "Bool"
+            },
+            "queryTemplate": {
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Sentinel_incident": {
+              "type": "ApiConnectionWebhook",
+              "inputs": {
+                "body": {
+                  "callback_url": "@{listCallbackUrl()}"
+                },
+                "host": {
+                  "connection": {
+                    "name": "@parameters('$connections')['azuresentinel']['connectionId']"
+                  }
+                },
+                "path": "/incident-creation"
+              }
+            }
+          },
+          "actions": {
+            "Incident_ID": {
+              "type": "Compose",
+              "inputs": "@triggerBody()?['object']?['id']",
+              "runAfter": {}
+            },
+            "Check_scope": {
+              "type": "If",
+              "expression": {
+                "and": [
+                  {
+                    "equals": [
+                      "@and(not(empty(outputs('Incident_ID'))), startsWith(toLower(outputs('Incident_ID')),concat(toLower(parameters('workspaceResourceId')),'/providers/microsoft.securityinsights/incidents/')), startsWith(coalesce(triggerBody()?['object']?['properties']?['title'],''),'MG'))",
+                      true
+                    ]
+                  }
+                ]
+              },
+              "runAfter": {
+                "Incident_ID": [
+                  "Succeeded"
+                ]
+              },
+              "actions": {
+                "Query_Graph": {
+                  "type": "Http",
+                  "inputs": {
+                    "method": "POST",
+                    "uri": "@concat('https://api.loganalytics.io/v1/workspaces/',parameters('workspaceCustomerId'),'/query')",
+                    "headers": {
+                      "Content-Type": "application/json"
+                    },
+                    "body": {
+                      "query": "@replace(replace(parameters('queryTemplate'),'__INCIDENT_B64__',base64(last(split(outputs('Incident_ID'),'/')))),'__TENANT_B64__',base64(parameters('resourceTenantId')))",
+                      "timespan": "P7D"
+                    },
+                    "authentication": {
+                      "type": "ManagedServiceIdentity",
+                      "audience": "https://api.loganalytics.io"
+                    }
+                  },
+                  "runAfter": {}
+                },
+                "Write_comment_if_enabled": {
+                  "type": "If",
+                  "expression": {
+                    "and": [
+                      {
+                        "equals": [
+                          "@parameters('writeComment')",
+                          true
+                        ]
+                      }
+                    ]
+                  },
+                  "runAfter": {
+                    "Query_Graph": [
+                      "Succeeded"
+                    ]
+                  },
+                  "actions": {
+                    "Comment": {
+                      "type": "Http",
+                      "inputs": {
+                        "method": "PUT",
+                        "uri": "@concat('https://management.azure.com',outputs('Incident_ID'),'/comments/',last(split(outputs('Incident_ID'),'/')),'?api-version=2025-09-01')",
+                        "headers": {
+                          "Content-Type": "application/json"
+                        },
+                        "authentication": {
+                          "type": "ManagedServiceIdentity",
+                          "audience": "https://management.azure.com/"
+                        },
+                        "body": {
+                          "properties": {
+                            "message": "@concat('Graph account-linked 24h summary (requests, successful, writes, distinct apps, last request; zero does not establish absence): ',string(body('Query_Graph')?['tables']?[0]?['rows']))"
+                          }
+                        }
+                      },
+                      "runAfter": {}
+                    }
+                  },
+                  "else": {
+                    "actions": {}
+                  }
+                }
+              },
+              "else": {
+                "actions": {}
+              }
+            }
+          },
+          "outputs": {}
+        },
+        "parameters": {
+          "$connections": {
+            "value": {
+              "azuresentinel": {
+                "connectionId": "[parameters('sentinelConnectionResourceId')]",
+                "connectionName": "[last(split(parameters('sentinelConnectionResourceId'), '/'))]",
+                "id": "[concat('/subscriptions/', subscription().subscriptionId, '/providers/Microsoft.Web/locations/', parameters('location'), '/managedApis/azuresentinel')]",
+                "connectionProperties": {
+                  "authentication": {
+                    "type": "ManagedServiceIdentity"
+                  }
+                }
+              }
+            }
+          },
+          "queryTemplate": {
+            "value": "[variables('queryTemplate')]"
+          },
+          "workspaceResourceId": {
+            "value": "[parameters('workspaceResourceId')]"
+          },
+          "workspaceCustomerId": {
+            "value": "[parameters('workspaceCustomerId')]"
+          },
+          "resourceTenantId": {
+            "value": "[parameters('resourceTenantId')]"
+          },
+          "writeComment": {
+            "value": "[parameters('writeComment')]"
+          }
+        }
+      }
+    }
+  ]
+}

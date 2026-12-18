@@ -1,0 +1,17 @@
+// Read-only hunting/summary job, not a scheduled analytic rule (14-day cap).
+// Choose exactly one history duration and ensure retention permits coverage.
+let History=90d; // tune to 30d or 60d if appropriate
+let CurrentStart=bin(now(),1d);
+let HistoryStart=CurrentStart-History;
+let Daily=MicrosoftGraphActivityLogs
+| where TimeGenerated between (HistoryStart .. CurrentStart-1ms)
+| where isnotempty(RequestId) and isnotempty(AadTenantId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId))
+| where isnotempty(ActorKey)
+| summarize Calls=count(),Bytes=sum(tolong(ResponseSizeBytes)) by AadTenantId,ActorKey,AppId,Day=bin(TimeGenerated,1d);
+Daily
+| summarize ActiveHistoryDays=count(),TotalCalls=sum(Calls),P95ActiveDayCalls=percentile(Calls,95),
+    MedianActiveDayCalls=percentile(Calls,50),P95ActiveDayResponseBytes=percentile(Bytes,95) by AadTenantId,ActorKey,AppId
+| extend HistoryDays=toint(History/1d),CalendarMeanCalls=todouble(TotalCalls)/todouble(History/1d)
+| where ActiveHistoryDays>=7

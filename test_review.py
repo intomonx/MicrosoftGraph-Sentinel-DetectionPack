@@ -10,7 +10,7 @@ S=json.loads((P/'schema-snapshot.json').read_text())['tables']
 # Fields directly referenced in source-specific query blocks. Dynamic nested
 # properties are separately documented and tested only as hypothetical fixtures.
 REQUIRED={
-'microsoftgraphactivitylogs':'TimeGenerated AadTenantId RequestId RequestUri UserId AppId ServicePrincipalId IPAddress ClientAuthMethod DeviceId Location OperationId RequestMethod ResponseSizeBytes ResponseStatusCode Roles Scopes SessionId SignInActivityId TokenIssuedAt UserAgent',
+'microsoftgraphactivitylogs':'TimeGenerated AadTenantId RequestId RequestUri UserId AppId ServicePrincipalId IPAddress ClientAuthMethod DeviceId Location OperationId RequestMethod ResponseSizeBytes ResponseStatusCode Roles Scopes SessionId SignInActivityId TokenIssuedAt UserAgent ConditionalAccessStatus Wids UniqueTokenId IdentityProvider ClientRequestId ApiVersion DurationMs',
 'signinlogs':'TimeGenerated CreatedDateTime ResultType RiskLevelDuringSignIn UniqueTokenIdentifier UserPrincipalName IPAddress CorrelationId UserId AppId SessionId ConditionalAccessStatus UserAgent Type',
 'aadnoninteractiveusersigninlogs':'TimeGenerated CreatedDateTime ResultType RiskLevelDuringSignIn UniqueTokenIdentifier UserPrincipalName IPAddress CorrelationId UserId AppId SessionId ConditionalAccessStatus UserAgent Type',
 'aadserviceprincipalsigninlogs':'TimeGenerated CreatedDateTime UniqueTokenIdentifier ResultType IPAddress AppId ServicePrincipalCredentialKeyId ServicePrincipalName ServicePrincipalId CorrelationId SessionId UserAgent Type',
@@ -29,6 +29,16 @@ REQUIRED={
 'intuneauditlogs':'TimeGenerated OperationName Identity Properties ResultType',
 'azureactivity':'TimeGenerated ActivityStatusValue OperationNameValue Claims_d _ResourceId Caller',
 'threatintelindicators':'TimeGenerated Id IsActive Revoked IsDeleted ValidFrom ValidUntil ObservableKey ObservableValue Tags',
+'aadprovisioninglogs':'TimeGenerated AADTenantId ServicePrincipal Id JobId ProvisioningAction ResultType',
+'aaduserriskevents':'TimeGenerated Id LastUpdatedDateTime UserId ActivityDateTime DetectedDateTime RiskEventType RiskLevel RiskState',
+'aadserviceprincipalriskevents':'TimeGenerated Id LastUpdatedDateTime ServicePrincipalId AppId ActivityDateTime DetectedDateTime RiskEventType RiskLevel RiskState',
+'cloudappevents':'TimeGenerated OAuthAppId AccountObjectId ActionType Application IsAdminOperation IsAnonymousProxy IsExternalUser ReportId',
+'behavioranalytics':'TimeGenerated UserPrincipalName InvestigationPriority ActivityType ActionType SourceRecordId',
+'devicenetworkevents':'TimeGenerated DeviceId RemoteUrl RemoteIP InitiatingProcessUniqueId InitiatingProcessAccountObjectId',
+'deviceprocessevents':'TimeGenerated DeviceId ProcessUniqueId FileName ProcessCreationTime',
+'securityalert':'TimeGenerated SystemAlertId Entities StartTime AlertSeverity AlertName ProductName',
+'securityincident':'TimeGenerated IncidentName AlertIds',
+
 }
 def Q(n):return (P/M[f'MG{n:02}']['detection']).read_text()
 def C(n):return (P/M[f'MG{n:02}']['correlation']).read_text()
@@ -40,12 +50,13 @@ def path_class(uri):
     teams=bool(re.search(r'^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)',path))
     return (mail,files,teams)
 class Review(unittest.TestCase):
-    def test_all_19_table_contracts(self):
+    def test_all_28_table_contracts(self):
+        self.assertEqual(set(REQUIRED),set(S))
         for table,names in REQUIRED.items():
             with self.subTest(table=table):
                 self.assertTrue(set(names.split())<=set(S[table]['columns']),set(names.split())-set(S[table]['columns']))
-    def test_all_85_contracts(self):
-        for n in range(1,86):
+    def test_all_100_contracts(self):
+        for n in range(1,101):
             with self.subTest(rule=n):
                 r=M[f'MG{n:02}'];q=Q(n);c=C(n)
                 self.assertIn('summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId',q)
@@ -111,11 +122,11 @@ class Review(unittest.TestCase):
         buffer.seek(0)
         rows=list(csv.DictReader(buffer))
         bulk=aggregate_template(list(M.values()))
-        self.assertEqual(len(bulk['resources']),85)
-        self.assertEqual(len({r['name'] for r in bulk['resources']}),85)
-        self.assertEqual(len(rows),85)
+        self.assertEqual(len(bulk['resources']),100)
+        self.assertEqual(len({r['name'] for r in bulk['resources']}),100)
+        self.assertEqual(len(rows),100)
         self.assertEqual({x['id'] for x in rows},set(M))
-        self.assertEqual(len({m['guid'] for m in M.values()}),85)
+        self.assertEqual(len({m['guid'] for m in M.values()}),100)
         for r in M.values():
             for key in ('detection','correlation','template'):
                 self.assertTrue((P/r[key]).is_file())

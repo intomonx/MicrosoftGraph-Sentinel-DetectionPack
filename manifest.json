@@ -2379,5 +2379,429 @@
     "detection": "queries/MG85.kql",
     "correlation": "correlations/MG85.kql",
     "template": "templates/MG85.json"
+  },
+  {
+    "id": "MG86",
+    "title": "Cross-tenant access policy changed",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect successful cross-tenant access policy mutations, including default and partner settings. This is not proof that trust was weakened.",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Exclude approved partner onboarding and governed access reviews only after verifying target and change ticket.",
+    "triage": "Compare inbound/outbound settings and trust flags in the directory audit event; check tenant IDs.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "DefenseEvasion"
+    ],
+    "techniques": [
+      "T1484"
+    ],
+    "watchlist": "",
+    "filename": "MG86-cross-tenant-access-policy-changed",
+    "guid": "8cde492b-4be5-550e-a1cb-03dd23c1c49a",
+    "detection": "queries/MG86.kql",
+    "correlation": "correlations/MG86.kql",
+    "template": "templates/MG86.json"
+  },
+  {
+    "id": "MG87",
+    "title": "External identity provider or domain federation configuration changed",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect external identity provider and domain federation administration, distinct from cross-tenant policy and app redirect changes.",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Approved federation migrations and IdP configuration are expected; validate actual issuer, keys and trust changes.",
+    "triage": "Review directory audit old/new settings, federation provider ownership and subsequent access.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence",
+      "DefenseEvasion"
+    ],
+    "techniques": [
+      "T1484"
+    ],
+    "watchlist": "",
+    "filename": "MG87-external-identity-provider-or-domain-federation-configuration-changed",
+    "guid": "bba390da-c29e-5146-b96c-b283dfab93a4",
+    "detection": "queries/MG87.kql",
+    "correlation": "correlations/MG87.kql",
+    "template": "templates/MG87.json"
+  },
+  {
+    "id": "MG88",
+    "title": "Conditional Access exclusion added",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Require policy-specific Graph write and Entra audit showing new exclusion values for users, groups, roles or applications. Compare actual old and new arrays; generic updates are handled by MG73.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AuditLogs"
+    ],
+    "tune": "Confirm audit contains complete old/new JSON; incremental or differently shaped fields may be missed. Exclusions may be approved for break-glass accounts.",
+    "triage": "Inspect all audit events for the policy, actual new exclusion scope and approval.",
+    "confidence": "Exact tenant + actor + policy + time; explicit added exclusion values",
+    "period": "P1D",
+    "freq": "PT30M",
+    "tactics": [
+      "DefenseEvasion"
+    ],
+    "techniques": [
+      "T1562"
+    ],
+    "watchlist": "",
+    "filename": "MG88-conditional-access-exclusion-added",
+    "guid": "d585fd35-ec37-5e1c-8d5c-a18d2b5bed24",
+    "detection": "queries/MG88.kql",
+    "correlation": "correlations/MG88.kql",
+    "template": "templates/MG88.json"
+  },
+  {
+    "id": "MG89",
+    "title": "Authentication strength policy permits new method combinations",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Require mutation to an authentication strength policy with audit old/new method combinations. A newly permitted combination is a change candidate, not necessarily a downgrade.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AuditLogs"
+    ],
+    "tune": "Compare method combinations against the approved strength policy. Audit representation and completeness require validation.",
+    "triage": "Confirm whether the new combination actually reduces phishing resistance and which CA policies reference it.",
+    "confidence": "Exact tenant + actor + policy + time; explicit method delta",
+    "period": "P1D",
+    "freq": "PT30M",
+    "tactics": [
+      "DefenseEvasion"
+    ],
+    "techniques": [
+      "T1562"
+    ],
+    "watchlist": "",
+    "filename": "MG89-authentication-strength-policy-permits-new-method-combinations",
+    "guid": "16608c93-4f59-5f7c-9848-2994952a6f55",
+    "detection": "queries/MG89.kql",
+    "correlation": "correlations/MG89.kql",
+    "template": "templates/MG89.json"
+  },
+  {
+    "id": "MG90",
+    "title": "SharePoint site application permission created or modified",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect successful permission POST/PATCH scoped to a SharePoint site. Site grant resource may target an app; Graph metadata does not identify recipient or role.",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Expected Sites.Selected administration must be approved. Avoid equating the caller app with the permission recipient.",
+    "triage": "Inspect site permissions, recipient app identity, role and approval; cross-check SharePoint administration audit.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence",
+      "PrivilegeEscalation"
+    ],
+    "techniques": [
+      "T1098"
+    ],
+    "watchlist": "",
+    "filename": "MG90-sharepoint-site-application-permission-created-or-modified",
+    "guid": "a456b5f0-bf17-5ac1-bc9a-02a67f9bf06a",
+    "detection": "queries/MG90.kql",
+    "correlation": "correlations/MG90.kql",
+    "template": "templates/MG90.json"
+  },
+  {
+    "id": "MG91",
+    "title": "Unapproved Graph change notification subscription created",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect subscription creation by an app ID not listed in reviewed notification-client inventory. Resource and callback URL are in the request body, not Graph metadata.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "Watchlist:MGApprovedSubscriptionApps"
+    ],
+    "tune": "Populate approved notification applications; an empty inventory alerts on every successful subscription creation.",
+    "triage": "Inspect subscription owner, resource, notification destination and authorization via approved administration tools.",
+    "confidence": "Graph subscription creation + reviewed app inventory; no callback or resource proof",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "Collection",
+      "Persistence"
+    ],
+    "techniques": [
+      "T1119"
+    ],
+    "watchlist": "MGApprovedSubscriptionApps",
+    "filename": "MG91-unapproved-graph-change-notification-subscription-created",
+    "guid": "6c96dea2-39ec-5f24-8ec8-b235ef4b4aaf",
+    "detection": "queries/MG91.kql",
+    "correlation": "correlations/MG91.kql",
+    "template": "templates/MG91.json"
+  },
+  {
+    "id": "MG92",
+    "title": "Unfamiliar app modifies or reauthorizes Graph subscriptions",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "Medium",
+    "logic": "Detect a successful PATCH to a subscription or reauthorization POST from an app absent from its preceding subscription modification history. Does not duplicate initial creation (MG91).",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Many subscriptions renew regularly; 14 days may not cover infrequent workloads. Require an established inventory before escalating.",
+    "triage": "Review subscription ownership, resource and destination; verify expected renewal.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "P14D",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence"
+    ],
+    "techniques": [
+      "T1098"
+    ],
+    "watchlist": "",
+    "filename": "MG92-unfamiliar-app-modifies-or-reauthorizes-graph-subscriptions",
+    "guid": "f676bdb6-5e8c-5abe-875a-3ecbc4b4645f",
+    "detection": "queries/MG92.kql",
+    "correlation": "correlations/MG92.kql",
+    "template": "templates/MG92.json"
+  },
+  {
+    "id": "MG93",
+    "title": "Unusual Graph delta-query collection",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "Medium",
+    "logic": "Detect 30 or more successful delta-read requests in an hour by actor/app/resource family when no previous delta reads for that family appear in the older 14-day baseline.",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Normal synchronization apps use delta queries. Track baseline and approved clients; do not expose opaque delta tokens.",
+    "triage": "Review request family, historical sync jobs and related workload audit; delta reads do not prove collected data.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "P14D",
+    "freq": "PT30M",
+    "tactics": [
+      "Collection"
+    ],
+    "techniques": [
+      "T1119"
+    ],
+    "watchlist": "",
+    "filename": "MG93-unusual-graph-delta-query-collection",
+    "guid": "d356539f-fbf3-5aab-8946-9903991b00df",
+    "detection": "queries/MG93.kql",
+    "correlation": "correlations/MG93.kql",
+    "template": "templates/MG93.json"
+  },
+  {
+    "id": "MG94",
+    "title": "Emergency access identity uses Microsoft Graph",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Alert on any successful Graph request by a configured emergency access user. This watchlist is separate from ordinary priority identities.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "Watchlist:MGEmergencyAccounts"
+    ],
+    "tune": "Maintain only emergency user Entra object IDs. Routine tests should be documented, not silently excluded.",
+    "triage": "Verify emergency access approval, sign-in state, token and action.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "InitialAccess",
+      "PrivilegeEscalation"
+    ],
+    "techniques": [
+      "T1078"
+    ],
+    "watchlist": "MGEmergencyAccounts",
+    "filename": "MG94-emergency-access-identity-uses-microsoft-graph",
+    "guid": "16e3ec59-42b6-51a8-93ec-b4632a088226",
+    "detection": "queries/MG94.kql",
+    "correlation": "correlations/MG94.kql",
+    "template": "templates/MG94.json"
+  },
+  {
+    "id": "MG95",
+    "title": "High-impact workload identity uses new network after risk event",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Require a successful app-only high-impact Graph request on a new IPv4 /24 or IPv6 /64, established historical SP activity, and a prior active medium/high service principal risk event. Distinct from generic new IP and risk snapshot rules.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AADServicePrincipalRiskEvents"
+    ],
+    "tune": "Cloud egress rotation and risk-event lateness matter. Risk source has workspace TenantId, not a resource tenant; enforce single-resource-tenant boundary.",
+    "triage": "Check risk type, credential history, network ownership and actual permission usage.",
+    "confidence": "New network + exact SP/app/time risk event; not proof of compromise",
+    "period": "P14D",
+    "freq": "PT30M",
+    "tactics": [
+      "CredentialAccess",
+      "Collection"
+    ],
+    "techniques": [
+      "T1078"
+    ],
+    "watchlist": "",
+    "filename": "MG95-high-impact-workload-identity-uses-new-network-after-risk-event",
+    "guid": "1e0fd12c-de98-5a53-8e17-50aa8e643e15",
+    "detection": "queries/MG95.kql",
+    "correlation": "correlations/MG95.kql",
+    "template": "templates/MG95.json"
+  },
+  {
+    "id": "MG96",
+    "title": "Deleted application or service principal restored",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect successful directory deleted-item restore, with corresponding audit confirming that the restored object is an application or service principal. Not credential rotation.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AuditLogs"
+    ],
+    "tune": "Restore during recovery may be legitimate; audit type and action names vary.",
+    "triage": "Confirm restored object, prior deletion, current credentials, owners and grants.",
+    "confidence": "Exact tenant + actor + target ID + restore audit",
+    "period": "P1D",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence"
+    ],
+    "techniques": [
+      "T1098"
+    ],
+    "watchlist": "",
+    "filename": "MG96-deleted-application-or-service-principal-restored",
+    "guid": "5a1f32e7-3502-5c39-ac26-227274c4236d",
+    "detection": "queries/MG96.kql",
+    "correlation": "correlations/MG96.kql",
+    "template": "templates/MG96.json"
+  },
+  {
+    "id": "MG97",
+    "title": "Graph synchronization job change followed by provisioning",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Correlate Graph service principal synchronization job writes with successful provisioning for the same service principal in the following six hours. Anchor on the actual provisioning and request time.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AADProvisioningLogs"
+    ],
+    "tune": "Provisioning ServicePrincipal JSON shape is tenant-dependent; verify object ID mapping. Normal provisioning and job lifecycle often trigger.",
+    "triage": "Review job ID, provisioning targets, configuration delta and admin approval.",
+    "confidence": "Tenant + SP + chronological provisioning, not per-object proof",
+    "period": "P1D",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence",
+      "PrivilegeEscalation"
+    ],
+    "techniques": [
+      "T1136"
+    ],
+    "watchlist": "",
+    "filename": "MG97-graph-synchronization-job-change-followed-by-provisioning",
+    "guid": "85c2fd1c-8b35-5140-ab76-1cc482dd1a02",
+    "detection": "queries/MG97.kql",
+    "correlation": "correlations/MG97.kql",
+    "template": "templates/MG97.json"
+  },
+  {
+    "id": "MG98",
+    "title": "Entra agent identity or blueprint configuration mutation",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Detect typed agent API mutations and Graph writes targeting inventory-verified agent app or service-principal IDs. General AI-client API behavior remains MG84.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "Watchlist:MGAgentIdentities"
+    ],
+    "tune": "Keep application/service principal object IDs (not client IDs) current. Typed creation and inventory-based update are different evidence.",
+    "triage": "Review agent blueprint, sponsors, owners and permissions; validate agent entity type using authoritative Entra inventory.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "Persistence",
+      "PrivilegeEscalation"
+    ],
+    "techniques": [
+      "T1098"
+    ],
+    "watchlist": "MGAgentIdentities",
+    "filename": "MG98-entra-agent-identity-or-blueprint-configuration-mutation",
+    "guid": "b892d3f3-12e9-586f-ad4c-3965ae6df259",
+    "detection": "queries/MG98.kql",
+    "correlation": "correlations/MG98.kql",
+    "template": "templates/MG98.json"
+  },
+  {
+    "id": "MG99",
+    "title": "Microsoft MCP Server for IT Admins sensitive Graph activity",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Monitor the Microsoft-documented MCP client AppId and detect successful sensitive writes or a burst of at least 30 sensitive reads in 30 minutes. Distinct attribution, independent of the generic AI watchlist.",
+    "sources": [
+      "MicrosoftGraphActivityLogs"
+    ],
+    "tune": "Verify Microsoft AppId and deployment cloud; authorized administration can be extensive. Logs do not include prompts, intent or tool arguments.",
+    "triage": "Confirm operator, tool authorization, actual API requests and change ticket.",
+    "confidence": "Graph request signal; validate actual target and authorisation",
+    "period": "PT3H",
+    "freq": "PT30M",
+    "tactics": [
+      "Collection",
+      "PrivilegeEscalation"
+    ],
+    "techniques": [
+      "T1213"
+    ],
+    "watchlist": "",
+    "filename": "MG99-microsoft-mcp-server-for-it-admins-sensitive-graph-activity",
+    "guid": "f76fe1cd-8d4f-5666-86d8-f73e90db56b2",
+    "detection": "queries/MG99.kql",
+    "correlation": "correlations/MG99.kql",
+    "template": "templates/MG99.json"
+  },
+  {
+    "id": "MG100",
+    "title": "Risk event, privileged directory change and sensitive Graph access",
+    "category": "Cross-tenant, agent and advanced compromise",
+    "severity": "High",
+    "logic": "Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. Three distinct stages, not a generic risk alert.",
+    "sources": [
+      "MicrosoftGraphActivityLogs",
+      "AADUserRiskEvents"
+    ],
+    "tune": "Risk source does not carry resource tenant ID; enforce single tenant. Risk events can be delayed; service operators may act legitimately.",
+    "triage": "Inspect risk type, privileged mutation target, separate sensitive request and token evidence; do not infer causality from chronology alone.",
+    "confidence": "Same user, tenant of both Graph requests and three-stage time sequence; risk event identity match",
+    "period": "P7D",
+    "freq": "PT30M",
+    "tactics": [
+      "PrivilegeEscalation",
+      "Collection"
+    ],
+    "techniques": [
+      "T1078",
+      "T1213"
+    ],
+    "watchlist": "",
+    "filename": "MG100-risk-event-privileged-directory-change-and-sensitive-graph-access",
+    "guid": "179cc4ce-eed9-5bc1-86e5-77643c94a64f",
+    "detection": "queries/MG100.kql",
+    "correlation": "correlations/MG100.kql",
+    "template": "templates/MG100.json"
   }
 ]

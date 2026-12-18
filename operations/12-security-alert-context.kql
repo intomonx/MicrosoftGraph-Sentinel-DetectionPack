@@ -1,0 +1,18 @@
+// Use typed account entities and resource tenant when present; no generic strings/IP-only join.
+let Alerts=SecurityAlert
+| where TimeGenerated>=ago(1d) and isnotempty(SystemAlertId)
+| summarize arg_max(TimeGenerated,*) by SystemAlertId
+| where AlertSeverity in~ ("High","Medium")
+| mv-expand E=parse_json(Entities)
+| where tostring(E.Type) =~ "account"
+| extend AlertUser=tolower(tostring(E.AadUserId)),AlertTenant=tolower(tostring(E.AadTenantId))
+| where isnotempty(AlertUser)
+| project AlertUser,AlertTenant,AlertTime=coalesce(StartTime,TimeGenerated),SystemAlertId,AlertSeverity,AlertName,ProductName;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(RequestId) and isnotempty(UserId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend UserKey=tolower(UserId)
+| join kind=inner Alerts on $left.UserKey==$right.AlertUser
+| where isempty(AlertTenant) or tolower(AadTenantId)==AlertTenant
+| where abs(datetime_diff("minute",TimeGenerated,AlertTime))<=120
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,AlertTime,SystemAlertId,AlertSeverity,AlertName,ProductName

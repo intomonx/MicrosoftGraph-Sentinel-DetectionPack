@@ -1,0 +1,72 @@
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
+    | where isnotempty(ActorKey)
+};
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let TenantAudit=AuditLogs
+| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| extend AuditTenant=tolower(AADTenantId), AuditTime=coalesce(ActivityDateTime,TimeGenerated),
+    AuditActor=tolower(coalesce(tostring(InitiatedBy.user.id),tostring(InitiatedBy.app.servicePrincipalId),tostring(InitiatedBy.app.appId))),
+    AuditAction=OperationName, AuditId=Id
+| where isnotempty(AuditTenant) and isnotempty(AuditActor)
+| mv-expand Target=TargetResources
+| extend ChangedTarget=tolower(tostring(Target.id)), ChangedType=tostring(Target.type), ChangedProperties=Target.modifiedProperties
+| project AuditTenant,AuditTime,AuditActor,AuditAction,AuditId,ChangedTarget,ChangedType,ChangedProperties;
+let Methods=TenantAudit
+| where isnotempty(ChangedTarget)
+| mv-expand P=ChangedProperties
+| extend PropName=tostring(P.displayName), Before=parse_json(tostring(parse_json(tostring(P.oldValue)))), After=parse_json(tostring(parse_json(tostring(P.newValue))))
+| extend OldMethods=iff(PropName =~ "allowedCombinations",Before,Before.allowedCombinations),
+         NewMethods=iff(PropName =~ "allowedCombinations",After,After.allowedCombinations)
+| where isnotnull(array_length(OldMethods)) and isnotnull(array_length(NewMethods))
+| extend AddedMethods=set_difference(NewMethods,OldMethods)
+| where array_length(AddedMethods)>0;
+let Hits = materialize(
+Success
+| where RequestMethod =~ "POST" and Path matches regex @"^/policies/authenticationstrengthpolicies/[^/]+/updateallowedcombinations/?$"
+| extend PolicyId=extract(@"^/policies/authenticationstrengthpolicies/([^/]+)/updateallowedcombinations",1,Path), TenantKey=tolower(AadTenantId)
+| join kind=inner Methods on $left.TenantKey==$right.AuditTenant, $left.ActorKey==$right.AuditActor, $left.PolicyId==$right.ChangedTarget
+| where abs(datetime_diff("minute",TimeGenerated,AuditTime))<=30
+| summarize arg_max(AuditTime,*) by AadTenantId,RequestId
+);
+let CorrelationAuth = union isfuzzy=true
+    SigninLogs, AADNonInteractiveUserSignInLogs,
+    AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs
+| where TimeGenerated >= ago(7d)
+| extend CtxToken=tostring(column_ifexists("UniqueTokenIdentifier",""))
+| where isnotempty(CtxToken)
+| project CtxToken, CtxAuthTime=coalesce(todatetime(column_ifexists("CreatedDateTime",datetime(null))),TimeGenerated),
+    CtxAuthIP=tostring(column_ifexists("IPAddress","")),
+    CtxAuthApp=tostring(column_ifexists("AppId","")),
+    CtxAuthUser=tostring(column_ifexists("UserPrincipalName","")),
+    CtxAuthSource=tostring(column_ifexists("Type","")),
+    CtxAuthAgent=tostring(column_ifexists("UserAgent","")),
+    CtxAuthRisk=tostring(column_ifexists("RiskLevelDuringSignIn","")),
+    CtxAuthSession=tostring(column_ifexists("SessionId","")),
+    CtxAuthCA=tostring(column_ifexists("ConditionalAccessStatus",""))
+| summarize arg_max(CtxAuthTime,*) by CtxToken;
+Hits
+| join kind=leftouter CorrelationAuth on $left.SignInActivityId == $right.CtxToken
+| extend CtxExactTokenMatch=isnotempty(CtxToken),
+    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), NormalizedIP != coalesce(tostring(parse_ipv6(CtxAuthIP)),CtxAuthIP), bool(null))
+| order by TimeGenerated desc

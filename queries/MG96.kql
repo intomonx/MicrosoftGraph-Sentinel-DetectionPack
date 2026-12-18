@@ -1,0 +1,42 @@
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
+    | where isnotempty(ActorKey)
+};
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let TenantAudit=AuditLogs
+| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| extend AuditTenant=tolower(AADTenantId), AuditTime=coalesce(ActivityDateTime,TimeGenerated),
+    AuditActor=tolower(coalesce(tostring(InitiatedBy.user.id),tostring(InitiatedBy.app.servicePrincipalId),tostring(InitiatedBy.app.appId))),
+    AuditAction=OperationName, AuditId=Id
+| where isnotempty(AuditTenant) and isnotempty(AuditActor)
+| mv-expand Target=TargetResources
+| extend ChangedTarget=tolower(tostring(Target.id)), ChangedType=tostring(Target.type), ChangedProperties=Target.modifiedProperties
+| project AuditTenant,AuditTime,AuditActor,AuditAction,AuditId,ChangedTarget,ChangedType,ChangedProperties;
+let Restores=TenantAudit
+| where AuditAction has "restore" and ChangedType in~ ("Application","ServicePrincipal") and isnotempty(ChangedTarget);
+Success
+| where RequestMethod =~ "POST" and Path matches regex @"^/directory/deleteditems/[^/]+/restore/?$"
+| extend RestoredId=extract(@"^/directory/deleteditems/([^/]+)/restore",1,Path), TenantKey=tolower(AadTenantId)
+| join kind=inner Restores on $left.TenantKey==$right.AuditTenant,$left.ActorKey==$right.AuditActor,$left.RestoredId==$right.ChangedTarget
+| where abs(datetime_diff("minute",TimeGenerated,AuditTime))<=30
+| summarize arg_max(AuditTime,*) by AadTenantId,RequestId

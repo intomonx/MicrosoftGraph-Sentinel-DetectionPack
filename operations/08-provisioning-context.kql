@@ -1,0 +1,17 @@
+// Audit target JSON may have differently shaped keys; confirm mapping.
+let P=AADProvisioningLogs
+| where TimeGenerated>=ago(1d)
+| extend S=parse_json(ServicePrincipal)
+| extend SPKey=tolower(coalesce(tostring(S.id),tostring(S.objectId))),TenantKey=tolower(AADTenantId)
+| where isnotempty(SPKey) and isnotempty(TenantKey)
+| project SPKey,TenantKey,ProvisionTime=TimeGenerated,ProvisionId=Id,JobId,ProvisioningAction,ResultType;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(RequestId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend Path=tolower(coalesce(tostring(parse_url(RequestUri).Path),tostring(split(RequestUri,"?")[0])))
+| extend Path=replace_regex(Path,@"^/(v1\.0|beta)(/|$)","/"),TenantKey=tolower(AadTenantId)
+| extend TargetSP=extract(@"^/serviceprincipals/([^/]+)/synchronization/",1,Path)
+| where isnotempty(TargetSP)
+| join kind=inner P on $left.TargetSP==$right.SPKey,TenantKey
+| where abs(datetime_diff("minute",TimeGenerated,ProvisionTime))<=120
+| project TimeGenerated,AadTenantId,RequestId,AppId,TargetSP,ProvisionTime,ProvisionId,JobId,ProvisioningAction,ResultType

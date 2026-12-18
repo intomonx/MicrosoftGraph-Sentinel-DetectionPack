@@ -1,0 +1,43 @@
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
+    | where isnotempty(ActorKey)
+};
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let RiskEvents=AADUserRiskEvents
+| where TimeGenerated>=ago(7d) and isnotempty(Id)
+| summarize arg_max(LastUpdatedDateTime,*) by Id
+| where RiskLevel in~ ("medium","high") and RiskState in~ ("atRisk","confirmedCompromised") and isnotempty(UserId)
+| project RiskUser=tolower(UserId),RiskTime=ActivityDateTime,RiskId=Id,RiskType=RiskEventType;
+let PriorWrite=G(1d)
+| where Ok and IsWrite and isnotempty(UserId)
+| where Family in ("applications","serviceprincipals","rolemanagement","identity","policies")
+| extend UserKey=tolower(UserId)
+| project AadTenantId,UserKey,WriteTime=TimeGenerated,WriteId=RequestId,WriteApp=AppId
+| join kind=inner RiskEvents on $left.UserKey==$right.RiskUser
+| where RiskTime between (WriteTime-1d..WriteTime);
+Success
+| where isnotempty(UserId) and IsSensitive
+| extend UserKey=tolower(UserId)
+| join kind=inner PriorWrite on AadTenantId,UserKey
+| where WriteTime < TimeGenerated and WriteTime>=TimeGenerated-6h and WriteId!=RequestId
+| summarize arg_max(WriteTime,*) by AadTenantId,RequestId

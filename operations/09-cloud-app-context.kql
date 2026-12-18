@@ -1,0 +1,11 @@
+// OAuth client ID + user object + time; not exact transaction; single tenant.
+let Cloud=CloudAppEvents
+| where TimeGenerated>=ago(1d) and isnotempty(OAuthAppId) and isnotempty(AccountObjectId)
+| project CloudApp=tolower(OAuthAppId),CloudUser=tolower(AccountObjectId),CloudTime=TimeGenerated,ActionType,Application,IsAdminOperation,IsAnonymousProxy,IsExternalUser,CloudId=ReportId;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(RequestId) and isnotempty(UserId) and isnotempty(AppId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend UserKey=tolower(UserId),AppKey=tolower(AppId)
+| join kind=inner Cloud on $left.UserKey==$right.CloudUser,$left.AppKey==$right.CloudApp
+| where abs(datetime_diff("minute",TimeGenerated,CloudTime))<=30
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,CloudTime,ActionType,Application,IsAdminOperation,IsAnonymousProxy,IsExternalUser,CloudId

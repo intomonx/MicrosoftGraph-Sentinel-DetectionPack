@@ -1,0 +1,15 @@
+// Single Entra resource tenant; source does not expose resource tenant ID.
+// Risks may be detected offline. Use activity time and show detection time separately.
+let Risk=AADUserRiskEvents
+| where TimeGenerated>=ago(7d) and isnotempty(Id)
+| summarize arg_max(LastUpdatedDateTime,*) by Id
+| where RiskState in~ ("atRisk","confirmedCompromised") and RiskLevel in~ ("medium","high")
+| project RiskUser=tolower(UserId),RiskTime=ActivityDateTime,DetectedDateTime,RiskEventType,RiskLevel,RiskState,RiskId=Id
+| where isnotempty(RiskUser);
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(UserId) and isnotempty(RequestId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend UserKey=tolower(UserId)
+| join kind=inner Risk on $left.UserKey==$right.RiskUser
+| where RiskTime between (TimeGenerated-1d..TimeGenerated)
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,RiskTime,DetectedDateTime,RiskEventType,RiskLevel,RiskState,RiskId

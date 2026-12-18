@@ -1,0 +1,48 @@
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
+    | where isnotempty(ActorKey)
+};
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let Net=(ip:string){case(isnotnull(parse_ipv4(ip)),strcat("v4:",tostring(parse_ipv4_mask(ip,24))),isnotempty(parse_ipv6_mask(ip,64)),strcat("v6:",parse_ipv6_mask(ip,64)),"")};
+let Prior=G(14d)
+| where Ok and TimeGenerated<ago(3h) and isempty(UserId) and isnotempty(ServicePrincipalId)
+| extend Network=Net(IPAddress)
+| where isnotempty(Network)
+| distinct AadTenantId,ServicePrincipalId,Network;
+let Established=Prior | distinct AadTenantId,ServicePrincipalId;
+let RiskEvents=AADServicePrincipalRiskEvents
+| where TimeGenerated>=ago(7d) and isnotempty(Id)
+| summarize arg_max(LastUpdatedDateTime,*) by Id
+| where RiskState in~ ("atRisk","confirmedCompromised") and RiskLevel in~ ("medium","high")
+| project RiskSP=tolower(ServicePrincipalId),RiskApp=tolower(AppId),RiskTime=ActivityDateTime,RiskType=RiskEventType,RiskId=Id
+| where isnotempty(RiskSP) and isnotempty(RiskApp);
+Success
+| where isempty(UserId) and isnotempty(ServicePrincipalId) and isnotempty(AppId)
+| where strcat(Roles," ",Scopes) matches regex @"(?i)(^|[^a-z0-9.])(RoleManagement\.ReadWrite\.Directory|Directory\.ReadWrite\.All|AppRoleAssignment\.ReadWrite\.All|Application\.ReadWrite\.All|Policy\.ReadWrite\.ConditionalAccess|Policy\.ReadWrite\.AuthenticationMethod|UserAuthenticationMethod\.ReadWrite\.All|Mail\.ReadWrite|Mail\.Read|Mail\.Send|Files\.ReadWrite\.All|Files\.Read\.All|Sites\.FullControl\.All|Sites\.ReadWrite\.All|Chat\.Read\.All|ChannelMessage\.Read\.All|Group\.ReadWrite\.All)([^a-z0-9.]|$)"
+| extend Network=Net(IPAddress), SPKey=tolower(ServicePrincipalId), AppKey=tolower(AppId)
+| where isnotempty(Network)
+| join kind=inner Established on AadTenantId,ServicePrincipalId
+| join kind=leftanti Prior on AadTenantId,ServicePrincipalId,Network
+| join kind=inner RiskEvents on $left.SPKey==$right.RiskSP, $left.AppKey==$right.RiskApp
+| where RiskTime between (TimeGenerated-1d..TimeGenerated)
+| summarize arg_max(RiskTime,*) by AadTenantId,RequestId

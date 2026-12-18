@@ -2,6 +2,7 @@
 """Generate bulk exports on demand from the maintained individual templates and manifest."""
 import argparse
 import csv
+import copy
 import json
 from pathlib import Path
 
@@ -37,6 +38,21 @@ def aggregate_template(rules):
         raise ValueError('No rules to export')
     return result
 
+def repeat_group_template(rules):
+    """Opt-in repeat-incident grouping, not suppression. Representative key can change."""
+    bulk=copy.deepcopy(aggregate_template(rules))
+    for rule, resource in zip(rules,bulk['resources']):
+        prop=resource['properties']
+        rid=rule['id']
+        # Use same rule/tenant/request identity only, never merge all actors.
+        prop['query']=prop['query'].rstrip()+f'\n| where isnotempty(AadTenantId) and isnotempty(RequestId)\n| extend GraphRepeatKey=hash_sha256(strcat("{rid}","|",tolower(AadTenantId),"|",RequestId))\n| summarize arg_max(TimeGenerated,*) by GraphRepeatKey\n'
+        prop['customDetails']['GraphRepeatKey']='GraphRepeatKey'
+        prop['eventGroupingSettings']={'aggregationKind':'AlertPerResult'}
+        prop['incidentConfiguration']['groupingConfiguration'].update(
+            enabled=True,matchingMethod='Selected',groupByCustomDetails=['GraphRepeatKey'],
+            groupByEntities=[],groupByAlertDetails=[],lookbackDuration='PT3H',reopenClosedIncident=False)
+    return bulk
+
 def export_csv(rules, file):
     writer = csv.DictWriter(file, fieldnames=FIELDS, extrasaction='ignore')
     writer.writeheader()
@@ -45,7 +61,7 @@ def export_csv(rules, file):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--format', choices=('all', 'arm', 'csv'), default='all')
+    parser.add_argument('--format', choices=('all', 'arm', 'csv','repeat-group'), default='all')
     parser.add_argument('--output-dir', type=Path, default=P / 'exports')
     args = parser.parse_args()
     rules = manifest()
@@ -53,6 +69,10 @@ def main():
     if args.format in ('all', 'arm'):
         path = args.output_dir / 'deploy-all.json'
         path.write_text(json.dumps(aggregate_template(rules),indent=2,ensure_ascii=False)+'\n', encoding='utf-8')
+        print(path)
+    if args.format == 'repeat-group':
+        path=args.output_dir / 'deploy-repeat-group.json'
+        path.write_text(json.dumps(repeat_group_template(rules),indent=2,ensure_ascii=False)+'\n',encoding='utf-8')
         print(path)
     if args.format in ('all', 'csv'):
         path = args.output_dir / 'manifest.csv'

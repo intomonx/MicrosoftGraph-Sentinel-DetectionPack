@@ -1,0 +1,20 @@
+name: Offline detection pack validation
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python3 build.py && python3 build_coverage.py
+      - run: python3 workbook/build_workbook.py && python3 playbook/build_playbook.py
+      - run: python3 validate.py && python3 test_review.py && python3 test_operations.py
+      - run: git diff --exit-code && test -z "$(git status --porcelain)"
+      - run: python3 export_pack.py --format all && python3 export_pack.py --format repeat-group
+      - run: python3 live_validate.py --workspace-id 00000000-0000-0000-0000-000000000000 --subscription offline --rule MG100

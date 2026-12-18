@@ -1,0 +1,91 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '8cde492b-4be5-550e-a1cb-03dd23c1c49a')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG86 | Cross-tenant access policy changed",
+        "description": "Detect successful cross-tenant access policy mutations, including default and partner settings. This is not proof that trust was weakened. Correlation: Graph request signal; validate actual target and authorisation. Tune: Exclude approved partner onboarding and governed access reviews only after verifying target and change ticket.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// v1.1 reviewed candidate; assumes one resource tenant in the workspace.\n// Keep RequestUri unchanged as evidence. Path is a normalized classification key.\nlet G = (Span:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(Span)\n    | where isnotempty(RequestId)\n    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId\n    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,\"?\")[0]))\n    | extend RawPath=replace_regex(RawPath, @\"(?i)^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend Path=tolower(RawPath)\n    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),\n             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),\n             Ok=ResponseStatusCode between (200 .. 299),\n             IsWrite=RequestMethod in~ (\"POST\",\"PATCH\",\"PUT\",\"DELETE\"),\n             TargetUser=extract(@\"^/users/([^/]+)\",1,Path),\n             Family=extract(@\"^/([^/]+)\",1,Path),\n             IsMail=Path matches regex @\"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)\",\n             IsFiles=Path matches regex @\"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)\",\n             IsTeams=Path matches regex @\"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)\"\n    | extend IsSensitive=IsMail or IsFiles or IsTeams,\n             MailboxKey=tolower(iff(Path startswith \"/me/\",UserId,TargetUser))\n    | where isnotempty(ActorKey)\n};\nlet Recent=G(3h);\nlet Success=Recent | where Ok;\nSuccess\n| where IsWrite and Path matches regex @\"^/policies/crosstenantaccesspolicy(/|$)\"\n| extend PolicyArea=extract(@\"^/policies/crosstenantaccesspolicy/([^/]+)\",1,Path)\n| extend GraphCAStatus=ConditionalAccessStatus\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "PT3H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "DefenseEvasion"
+        ],
+        "techniques": [
+          "T1484"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              },
+              {
+                "identifier": "AadTenantId",
+                "columnName": "AadTenantId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

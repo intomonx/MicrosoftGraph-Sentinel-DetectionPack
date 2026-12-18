@@ -1,0 +1,24 @@
+// Placeholder replaced with base64-encoded incident GUID by the workflow.
+// Use only aggregate counts, not request URIs or user identifiers in incident comments.
+let IncidentId=base64_decode_tostring("__INCIDENT_B64__");
+let ExpectedTenant=base64_decode_tostring("__TENANT_B64__");
+let IncidentAlerts=SecurityIncident
+| where TimeGenerated>=ago(7d) and IncidentName =~ IncidentId
+| summarize arg_max(TimeGenerated,*) by IncidentName
+| mv-expand AlertId=AlertIds to typeof(string)
+| where isnotempty(AlertId) | distinct AlertId;
+let Accounts=SecurityAlert
+| where TimeGenerated>=ago(7d)
+| join kind=inner IncidentAlerts on $left.SystemAlertId==$right.AlertId
+| mv-expand E=parse_json(Entities)
+| where tostring(E.Type) =~ "account"
+| extend AccountKey=tolower(tostring(E.AadUserId)), EntityTenant=tolower(tostring(E.AadTenantId))
+| where isnotempty(AccountKey) and (isempty(EntityTenant) or EntityTenant =~ ExpectedTenant)
+| distinct AccountKey;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(1d) and AadTenantId =~ ExpectedTenant and isnotempty(RequestId) and isnotempty(UserId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend AccountKey=tolower(UserId)
+| join kind=inner Accounts on AccountKey
+| summarize Requests=count(),Successful=countif(ResponseStatusCode between (200..299)),
+    Writes=countif(RequestMethod in~ ("POST","PATCH","PUT","DELETE")),DistinctApps=dcount(AppId),LastRequest=max(TimeGenerated)

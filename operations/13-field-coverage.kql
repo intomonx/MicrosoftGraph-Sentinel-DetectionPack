@@ -1,0 +1,14 @@
+// Test newer Graph fields in your actual workspace before relying on them.
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(1d) and isnotempty(RequestId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| summarize Requests=count(),
+    GraphCAAvailable=countif(isnotempty(ConditionalAccessStatus)),
+    UniqueTokenIdAvailable=countif(isnotempty(UniqueTokenId)),
+    SignInActivityIdAvailable=countif(isnotempty(SignInActivityId)),
+    BothTokenFieldsAvailable=countif(isnotempty(SignInActivityId) and isnotempty(UniqueTokenId)),
+    BothTokenFieldsEqual=countif(isnotempty(SignInActivityId) and SignInActivityId==UniqueTokenId),
+    WidsAvailable=countif(isnotempty(Wids)),IdentityProviderAvailable=countif(isnotempty(IdentityProvider)),
+    ClientRequestIdSent=countif(isnotempty(ClientRequestId) and ClientRequestId!=OperationId),
+    P95DurationMs=percentile(DurationMs,95),APIVersions=make_set(ApiVersion,10)
+    by AadTenantId

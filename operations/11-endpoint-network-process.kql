@@ -1,0 +1,24 @@
+// DeviceInfo bridges Entra device ID to MDE device ID. ProcessUniqueId is device-local.
+// Exact device + user + Graph host + time association, not per-request proof.
+let DeviceBridge=DeviceInfo
+| where TimeGenerated>=ago(14d) and isnotempty(AadDeviceId) and isnotempty(DeviceId)
+| summarize arg_max(TimeGenerated,*) by AadDeviceId
+| project EntraDevice=tolower(AadDeviceId),MDEDevice=DeviceId;
+let Processes=DeviceProcessEvents
+| where TimeGenerated>=ago(1d) and isnotempty(ProcessUniqueId)
+| project MDEDevice=DeviceId,ProcessKey=ProcessUniqueId,ProcessImage=FileName,ProcessTime=ProcessCreationTime
+| summarize arg_max(ProcessTime,*) by MDEDevice,ProcessKey;
+let Network=DeviceNetworkEvents
+| where TimeGenerated>=ago(1d) and isnotempty(InitiatingProcessAccountObjectId)
+| extend Host=tolower(coalesce(tostring(parse_url(RemoteUrl).Host),RemoteUrl))
+| where Host in ("graph.microsoft.com","graph.microsoft.us","dod-graph.microsoft.us","microsoftgraph.chinacloudapi.cn")
+| project MDEDevice=DeviceId,ProcessKey=InitiatingProcessUniqueId,NetTime=TimeGenerated,NetUser=tolower(InitiatingProcessAccountObjectId),Host,RemoteIP
+| join kind=leftouter Processes on MDEDevice,ProcessKey;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(RequestId) and isnotempty(UserId) and isnotempty(DeviceId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend EntraDevice=tolower(DeviceId),UserKey=tolower(UserId)
+| join kind=inner DeviceBridge on EntraDevice
+| join kind=inner Network on MDEDevice,$left.UserKey==$right.NetUser
+| where abs(datetime_diff("minute",TimeGenerated,NetTime))<=5
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,DeviceId,MDEDevice,NetTime,Host,RemoteIP,ProcessKey,ProcessImage,ProcessTime

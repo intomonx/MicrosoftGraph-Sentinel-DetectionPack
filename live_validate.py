@@ -23,7 +23,7 @@ a=p.parse_args()
 try:uuid.UUID(a.workspace_id)
 except ValueError:p.error('--workspace-id must be a workspace customer ID GUID')
 ids=list(RULES) if a.all else list(dict.fromkeys(x.upper() for x in a.rule))
-if any(r not in RULES for r in ids):p.error('Use MG01 through MG85.')
+if any(r not in RULES for r in ids):p.error('Use MG01 through MG100.')
 if a.count and not a.execute:p.error('--count requires --execute')
 if a.execute and not shutil.which('az'):sys.exit('Azure CLI is not installed. Run in an approved Azure CLI environment.')
 def invoke(query,period):

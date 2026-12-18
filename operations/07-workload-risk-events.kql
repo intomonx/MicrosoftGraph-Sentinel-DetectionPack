@@ -1,0 +1,14 @@
+// Same service principal and app ID, not exact token; single tenant only.
+let Risk=AADServicePrincipalRiskEvents
+| where TimeGenerated>=ago(7d) and isnotempty(Id)
+| summarize arg_max(LastUpdatedDateTime,*) by Id
+| where RiskState in~ ("atRisk","confirmedCompromised") and RiskLevel in~ ("medium","high")
+| project RiskSP=tolower(ServicePrincipalId),RiskApp=tolower(AppId),RiskTime=ActivityDateTime,DetectedDateTime,RiskEventType,RiskLevel,RiskId=Id
+| where isnotempty(RiskSP) and isnotempty(RiskApp);
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(ServicePrincipalId) and isnotempty(AppId) and isnotempty(RequestId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend SPKey=tolower(ServicePrincipalId),AppKey=tolower(AppId)
+| join kind=inner Risk on $left.SPKey==$right.RiskSP,$left.AppKey==$right.RiskApp
+| where RiskTime between (TimeGenerated-1d..TimeGenerated)
+| project TimeGenerated,AadTenantId,RequestId,ServicePrincipalId,AppId,RiskTime,DetectedDateTime,RiskEventType,RiskLevel,RiskId

@@ -1,0 +1,24 @@
+// Analyst priority score, not attack probability; no automated containment.
+let HighClaims=@"(?i)(^|[^a-z0-9.])(RoleManagement\.ReadWrite\.Directory|Directory\.ReadWrite\.All|AppRoleAssignment\.ReadWrite\.All|Application\.ReadWrite\.All|Policy\.ReadWrite\.ConditionalAccess|Mail\.ReadWrite|Files\.ReadWrite\.All|Sites\.FullControl\.All)([^a-z0-9.]|$)";
+let Auth=union isfuzzy=true SigninLogs,AADNonInteractiveUserSignInLogs,AADServicePrincipalSignInLogs,AADManagedIdentitySignInLogs,ADFSSignInLogs
+| where TimeGenerated>=ago(7d)
+| extend AuthToken=tostring(column_ifexists("UniqueTokenIdentifier","")),AuthRisk=tostring(column_ifexists("RiskLevelDuringSignIn","")),
+    AuthIP=tostring(column_ifexists("IPAddress","")), AuthCA=tostring(column_ifexists("ConditionalAccessStatus",""))
+| where isnotempty(AuthToken)
+| summarize arg_max(TimeGenerated,*) by AuthToken
+| project AuthToken,AuthRisk,AuthIP,AuthCA,AuthTime=TimeGenerated;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and ResponseStatusCode between (200..299) and isnotempty(AadTenantId) and isnotempty(RequestId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend RawPath=tolower(coalesce(tostring(parse_url(RequestUri).Path),tostring(split(RequestUri,"?")[0])))
+| extend Path=replace_regex(RawPath,@"^/(v1\.0|beta)(/|$)","/")
+| extend PrivilegedClaim=strcat(Roles," ",Scopes) matches regex HighClaims, Write=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+    Sensitive=Path matches regex @"^/(me|users/[^/]+)/(messages|mailfolders|sendmail|drive)(/|$)|^/(sites|drives|teams|chats|policies|rolemanagement|applications|serviceprincipals)(/|$)"
+| join kind=leftouter Auth on $left.SignInActivityId==$right.AuthToken
+| extend ExactToken=isnotempty(AuthToken),
+    IPMismatch=isnotempty(AuthIP) and isnotempty(IPAddress) and isnotempty(parse_ipv6(AuthIP)) and isnotempty(parse_ipv6(IPAddress)) and parse_ipv6(AuthIP)!=parse_ipv6(IPAddress)
+| extend RiskScore=iff(PrivilegedClaim,25,0)+iff(Write and Sensitive,25,0)+iff(AuthRisk =~ "high",30,iff(AuthRisk =~ "medium",15,0))+iff(IPMismatch,15,0)+iff(ConditionalAccessStatus =~ "failure",10,0)
+| extend Priority=case(RiskScore>=70,"High",RiskScore>=40,"Medium","Low")
+| where RiskScore>=40
+| project TimeGenerated,AadTenantId,RequestId,UserId,ServicePrincipalId,AppId,IPAddress,Path,ApiVersion,GraphCA=ConditionalAccessStatus,AuthCA,IdentityProvider,HasTenantRoleClaims=isnotempty(Wids),AuthRisk,ExactToken,IPMismatch,PrivilegedClaim,Write,Sensitive,RiskScore,Priority
+| order by RiskScore desc

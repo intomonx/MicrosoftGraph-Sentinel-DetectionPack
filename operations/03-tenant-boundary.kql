@@ -1,0 +1,5 @@
+// Run in the actual Sentinel workspace; empty data is NOT proof of one tenant.
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(14d)
+| summarize Events=count(),KnownTenantIds=make_set_if(tolower(AadTenantId),isnotempty(AadTenantId),100),MissingTenant=countif(isempty(AadTenantId))
+| extend TenantCount=array_length(KnownTenantIds),SafeSingleTenant=(Events>0 and MissingTenant==0 and array_length(KnownTenantIds)==1)

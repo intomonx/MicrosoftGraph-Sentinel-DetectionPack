@@ -1,0 +1,16 @@
+// Match Entra object -> UPN via latest identity inventory; no IP-only match.
+let Users=IdentityInfo | where TimeGenerated>=ago(14d) and isnotempty(AccountObjectId) and isnotempty(AccountUPN)
+| summarize arg_max(TimeGenerated,*) by AccountObjectId
+| project UserKey=tolower(AccountObjectId), UPN=tolower(AccountUPN);
+let UEBA=BehaviorAnalytics
+| where TimeGenerated>=ago(1d)
+| where InvestigationPriority>=5 and isnotempty(UserPrincipalName)
+| project UPN=tolower(UserPrincipalName),BehaviorTime=TimeGenerated,InvestigationPriority,ActivityType,ActionType,SourceRecordId;
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(3h) and isnotempty(RequestId) and isnotempty(UserId)
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend UserKey=tolower(UserId)
+| join kind=inner Users on UserKey
+| join kind=inner UEBA on UPN
+| where abs(datetime_diff("minute",TimeGenerated,BehaviorTime))<=60
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,BehaviorTime,InvestigationPriority,ActivityType,ActionType,SourceRecordId

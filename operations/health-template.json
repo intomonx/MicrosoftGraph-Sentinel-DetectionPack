@@ -1,0 +1,61 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', 'dd759f79-58c1-5c02-b81f-6f76c2b48c3e')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG-OPS | Graph telemetry health candidate",
+        "description": "Quiet/stale Graph telemetry or high ingestion latency. Enable only after validating normal traffic and table availability. No evidence of an attack is implied.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "Low",
+        "query": "// No traffic can be benign. Empty or missing tables are different conditions.\nMicrosoftGraphActivityLogs\n| where TimeGenerated >= ago(1d)\n| summarize Events=count(), LastEvent=max(TimeGenerated), LastIngest=max(ingestion_time()),\n    P50DelayMinutes=percentile(datetime_diff(\"second\",ingestion_time(),TimeGenerated)/60.0,50),\n    P95DelayMinutes=percentile(datetime_diff(\"second\",ingestion_time(),TimeGenerated)/60.0,95),\n    P99DelayMinutes=percentile(datetime_diff(\"second\",ingestion_time(),TimeGenerated)/60.0,99),\n    MissingRequestId=countif(isempty(RequestId)), MissingActor=countif(isempty(UserId) and isempty(ServicePrincipalId) and isempty(AppId)),\n    MissingSignInId=countif(isempty(SignInActivityId)), ResourceTenants=make_set(AadTenantId,100)\n| extend MinutesSinceLastEvent=datetime_diff(\"minute\",now(),LastEvent),\n    Health=case(Events==0,\"No events in 24h; inspect connector\",P95DelayMinutes>120,\"High ingestion delay\",MinutesSinceLastEvent>180,\"Quiet/stale; investigate\",\"Recent activity\")\n| where Health != \"Recent activity\"\n| extend TimeGenerated=now()\n",
+        "queryFrequency": "PT1H",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [],
+        "techniques": [],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": false,
+          "groupingConfiguration": {
+            "enabled": false,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "AllEntities",
+            "groupByEntities": [],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": []
+          }
+        },
+        "customDetails": {
+          "Health": "Health",
+          "Events": "Events"
+        }
+      }
+    }
+  ]
+}

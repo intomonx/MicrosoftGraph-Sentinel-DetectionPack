@@ -1,0 +1,56 @@
+// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Keep RequestUri unchanged as evidence. Path is a normalized classification key.
+let G = (Span:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(Span)
+    | where isnotempty(RequestId)
+    | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
+    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
+    | extend Path=tolower(RawPath)
+    | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
+             ActorKey=tolower(coalesce(UserId,ServicePrincipalId,AppId)),
+             Ok=ResponseStatusCode between (200 .. 299),
+             IsWrite=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
+             TargetUser=extract(@"^/users/([^/]+)",1,Path),
+             Family=extract(@"^/([^/]+)",1,Path),
+             IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+    | extend IsSensitive=IsMail or IsFiles or IsTeams,
+             MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
+    | where isnotempty(ActorKey)
+};
+let Recent=G(3h);
+let Success=Recent | where Ok;
+let TenantAudit=AuditLogs
+| where TimeGenerated >= ago(1d) and (Result =~ "success" or ResultType =~ "Success")
+| extend AuditTenant=tolower(AADTenantId), AuditTime=coalesce(ActivityDateTime,TimeGenerated),
+    AuditActor=tolower(coalesce(tostring(InitiatedBy.user.id),tostring(InitiatedBy.app.servicePrincipalId),tostring(InitiatedBy.app.appId))),
+    AuditAction=OperationName, AuditId=Id
+| where isnotempty(AuditTenant) and isnotempty(AuditActor)
+| mv-expand Target=TargetResources
+| extend ChangedTarget=tolower(tostring(Target.id)), ChangedType=tostring(Target.type), ChangedProperties=Target.modifiedProperties
+| project AuditTenant,AuditTime,AuditActor,AuditAction,AuditId,ChangedTarget,ChangedType,ChangedProperties;
+let Exclusions=TenantAudit
+| where AuditAction =~ "Update Conditional Access policy" and isnotempty(ChangedTarget)
+| mv-expand P=ChangedProperties
+| extend PropName=tostring(P.displayName), Before=parse_json(tostring(parse_json(tostring(P.oldValue)))), After=parse_json(tostring(parse_json(tostring(P.newValue))))
+| extend OldUsers=coalesce(Before.conditions.users.excludeUsers, Before.users.excludeUsers, Before.excludeUsers, iff(PropName =~ "excludeUsers",Before,dynamic(null))),
+         NewUsers=coalesce(After.conditions.users.excludeUsers, After.users.excludeUsers, After.excludeUsers, iff(PropName =~ "excludeUsers",After,dynamic(null))),
+         OldGroups=coalesce(Before.conditions.users.excludeGroups, Before.users.excludeGroups, Before.excludeGroups, iff(PropName =~ "excludeGroups",Before,dynamic(null))),
+         NewGroups=coalesce(After.conditions.users.excludeGroups, After.users.excludeGroups, After.excludeGroups, iff(PropName =~ "excludeGroups",After,dynamic(null))),
+         OldRoles=coalesce(Before.conditions.users.excludeRoles, Before.users.excludeRoles, Before.excludeRoles, iff(PropName =~ "excludeRoles",Before,dynamic(null))),
+         NewRoles=coalesce(After.conditions.users.excludeRoles, After.users.excludeRoles, After.excludeRoles, iff(PropName =~ "excludeRoles",After,dynamic(null))),
+         OldApps=coalesce(Before.conditions.applications.excludeApplications, Before.applications.excludeApplications, Before.excludeApplications, iff(PropName =~ "excludeApplications",Before,dynamic(null))),
+         NewApps=coalesce(After.conditions.applications.excludeApplications, After.applications.excludeApplications, After.excludeApplications, iff(PropName =~ "excludeApplications",After,dynamic(null)))
+| where isnotnull(Before) and isnotnull(After)
+| extend AddedUsers=iff(isnotnull(array_length(NewUsers)) and isnotnull(array_length(OldUsers)),set_difference(NewUsers,OldUsers),dynamic([])), AddedGroups=iff(isnotnull(array_length(NewGroups)) and isnotnull(array_length(OldGroups)),set_difference(NewGroups,OldGroups),dynamic([])),
+         AddedRoles=iff(isnotnull(array_length(NewRoles)) and isnotnull(array_length(OldRoles)),set_difference(NewRoles,OldRoles),dynamic([])), AddedApps=iff(isnotnull(array_length(NewApps)) and isnotnull(array_length(OldApps)),set_difference(NewApps,OldApps),dynamic([]))
+| where coalesce(array_length(AddedUsers),0)+coalesce(array_length(AddedGroups),0)+coalesce(array_length(AddedRoles),0)+coalesce(array_length(AddedApps),0)>0;
+Success
+| where RequestMethod =~ "PATCH" and Path matches regex @"^/identity/conditionalaccess/policies/[^/]+$"
+| extend PolicyId=extract(@"^/identity/conditionalaccess/policies/([^/]+)$",1,Path), TenantKey=tolower(AadTenantId)
+| join kind=inner Exclusions on $left.TenantKey==$right.AuditTenant, $left.ActorKey==$right.AuditActor, $left.PolicyId==$right.ChangedTarget
+| where abs(datetime_diff("minute",TimeGenerated,AuditTime))<=30
+| summarize arg_max(AuditTime,*) by AadTenantId,RequestId

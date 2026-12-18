@@ -1,8 +1,8 @@
 # Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 1.2.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 2.0.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
-> Status: **engineering candidates, disabled by default**. This pack implements 85 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 85 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
+> Status: **engineering candidates, disabled by default**. This pack implements 100 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 100 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
 ## Contents
 
@@ -11,20 +11,22 @@
 - [Deployment and testing](#deployment-and-testing)
 - [Rule catalogue and KQL links](#rule-catalogue-and-kql-links)
 - [Additional native correlation pivots](#additional-native-correlation-pivots)
+- [Operations and expanded correlations](docs/OPERATIONS.md)
+- [Coverage and known gaps](docs/COVERAGE.md)
 - [References](#references)
 
 ### Directory layout
 
 ```text
-README.md                    Operational documentation, all 85 explanations and KQL links
+README.md                    Operational documentation, all 100 explanations and KQL links
 manifest.json                Machine-readable rule inventory and metadata
-queries/MG01.kql ... MG85.kql
-correlations/MG01.kql ... MG85.kql  Full detection + token-linked sign-in investigator
-templates/MG01.json ... MG85.json   Individual ARM deployments
+queries/MG01.kql ... MG100.kql
+correlations/MG01.kql ... MG100.kql  Full detection + token-linked sign-in investigator
+templates/MG01.json ... MG100.json   Individual ARM deployments
 export_pack.py                     Generate aggregate ARM and CSV inventory on demand
 parameters.example.json             Existing workspace parameter example
 deploy.py                           Optional guarded Azure CLI deployment helper
-watchlists/                         Four example inventory CSVs + setup notes
+watchlists/                         Seven example inventory CSVs + setup notes
 validate.py                         Local structure/inventory checker
 validation-report.txt               Offline checks and limitations
 REVIEW.md                           Detailed v1.1 rule-by-rule audit
@@ -33,6 +35,11 @@ test_review.py                      Offline source contracts and synthetic regre
 live_validate.py                    Opt-in query validation in your Azure workspace
 docs/CORRELATION-CATALOG.md         Redirect to the consolidated catalogue
 review_rules.py                     Reproducible v1.1 corrections
+extended_rules.py                   15 additional v2.0 candidate rules
+operations/                         Native pivots, scoring, health and baselines
+workbook/                           Sentinel investigation workbook
+playbook/                           Opt-in managed identity enrichment workflow
+.github/workflows/                  Offline regression CI
 build.py                            Reproducible source generator
 ```
 
@@ -45,7 +52,7 @@ build.py                            Reproducible source generator
 5. Import the optional watchlists described in `watchlists/` with alias matching the file stem and SearchKey set to the Key column. Populate real organization values and remove the dummy row.
 6. Use an Analytics table plan and appropriate retention for required joins and lookbacks. Query access to tables in Defender XDR alone does not make them available to a Sentinel ARM scheduled rule. Risk/activity inventory or audit operation coverage can vary with licensing and feature configuration.
 
-**Data boundary:** A single Entra resource tenant per workspace is assumed. The Graph `AadTenantId` is the Entra tenant; `TenantId` commonly identifies the workspace. When multiple tenants share a workspace, partition every correlation by the appropriate resource tenant identifier; never use an object/app ID or token alone for cross-tenant attribution. The rule pack is intentionally not configured for cross-workspace queries. Requests with absent RequestId or actor key are excluded. Every detection deduplicates Graph rows by resource tenant and request ID before counting; high-volume tenants should profile the query cost.
+**Data boundary:** A single Entra resource tenant per workspace is assumed. Before live deployment, the helper requires the expected resource tenant ID and refuses mixed or unconfirmed Graph tenant data. Do not deploy directly to a shared multi-tenant workspace. The Graph `AadTenantId` is the Entra tenant; `TenantId` commonly identifies the workspace. When multiple tenants share a workspace, partition every correlation by the appropriate resource tenant identifier; never use an object/app ID or token alone for cross-tenant attribution. The rule pack is intentionally not configured for cross-workspace queries. Requests with absent RequestId or actor key are excluded. Every detection deduplicates Graph rows by resource tenant and request ID before counting; high-volume tenants should profile the query cost.
 
 **Threat semantics:** A successful 2xx status means API accepted/success response, not necessarily completion of asynchronous operations. A request path identifies the API endpoint, not full body content. Roles and scopes are token claims, not proof that each claim was used. For sensitive directory mutations and sharing actions, audit modifiedProperties or workload records are required to verify actual target and new values.
 
@@ -113,7 +120,7 @@ python3 export_pack.py --format all
 # exports/manifest.csv
 ```
 
-The generated `exports/deploy-all.json` contains all 85 rules and defaults to disabled. Do not deploy it unless the entire pack's dependencies are confirmed available; provider/query checks may reject missing dependencies even when disabled. Individual templates are recommended for tenant-specific selection. No tenant has been accessed or altered during creation of this pack.
+The generated `exports/deploy-all.json` contains all 100 rules and defaults to disabled. Do not deploy it unless the entire pack's dependencies are confirmed available; provider/query checks may reject missing dependencies even when disabled. Individual templates are recommended for tenant-specific selection. No tenant has been accessed or altered during creation of this pack.
 
 **5. Confirm and monitor.** In Sentinel Analytics, confirm installed names and state, validate schemas, run a small authorized test, verify alert entity mappings and grouping. Review disabled rules and gaps. Export current templates before modifying deployed rules.
 
@@ -130,7 +137,7 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 
 **Common authentication enrichment:** each correlation file joins the representative Graph row's case-sensitive `SignInActivityId` to the native sign-in token. Unmatched Graph rows are retained and labelled. See [the shared enrichment KQL](#a-shared-authentication-enrichment-used-in-every-per-rule-correlation-file). Optional auth enrichment requires at least one Entra sign-in source; `Watchlist:` marks tenant-configured data, not a log table.
 
-**Duplicate data versus complementary signals:** the 85 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 85 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
+**Duplicate data versus complementary signals:** the 100 detection queries are distinct (no exact duplicates after whitespace/comment normalization). Some can legitimately alert on the same incident: MG01–03 look at different token/IP attributes; MG13/MG15/MG58 distinguish consent, volume and mail sending; MG22/MG61 distinguish priority mailbox novelty from workload-confirmed access; MG51/MG52/MG54 distinguish read volume, mailbox breadth and attachments; MG63/MG64 distinguish request count from response bytes; MG23/MG83 distinguish app-only from general volume spikes. Choose and tune complementary rules in your tenant; these are not interchangeable duplicates. All 85 rules use request-ID deduplication within a query. Overlapping scheduled executions can still repeat alerts, and complementary rules can signal the same activity; tenant-level incident handling must verify stable entities and time windows before grouping.
 
 ### Identity and token abuse
 
@@ -1180,6 +1187,190 @@ Each rule has exactly one maintained detection KQL file, one self-contained nati
 - **Analyst investigation:** Check status distribution, affected client, retry behavior and prior baselines.
 - **Files:** [ARM JSON](templates/MG85.json) · [Detection KQL](queries/MG85.kql) · [Native authentication correlation KQL](correlations/MG85.kql).
 
+### Cross-tenant, agent and advanced compromise
+
+[MG86](#mg86) · [MG87](#mg87) · [MG88](#mg88) · [MG89](#mg89) · [MG90](#mg90) · [MG91](#mg91) · [MG92](#mg92) · [MG93](#mg93) · [MG94](#mg94) · [MG95](#mg95) · [MG96](#mg96) · [MG97](#mg97) · [MG98](#mg98) · [MG99](#mg99) · [MG100](#mg100)
+
+<a id="mg86"></a>
+#### MG86 — Cross-tenant access policy changed
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** DefenseEvasion; T1484 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect successful cross-tenant access policy mutations, including default and partner settings. This is not proof that trust was weakened.
+- **Tuning / false positives / coverage:** Exclude approved partner onboarding and governed access reviews only after verifying target and change ticket.
+- **Analyst investigation:** Compare inbound/outbound settings and trust flags in the directory audit event; check tenant IDs.
+- **Files:** [ARM JSON](templates/MG86.json) · [Detection KQL](queries/MG86.kql) · [Native authentication correlation KQL](correlations/MG86.kql).
+
+<a id="mg87"></a>
+#### MG87 — External identity provider or domain federation configuration changed
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** Persistence, DefenseEvasion; T1484 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect external identity provider and domain federation administration, distinct from cross-tenant policy and app redirect changes.
+- **Tuning / false positives / coverage:** Approved federation migrations and IdP configuration are expected; validate actual issuer, keys and trust changes.
+- **Analyst investigation:** Review directory audit old/new settings, federation provider ownership and subsequent access.
+- **Files:** [ARM JSON](templates/MG87.json) · [Detection KQL](queries/MG87.kql) · [Native authentication correlation KQL](correlations/MG87.kql).
+
+<a id="mg88"></a>
+#### MG88 — Conditional Access exclusion added
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **ATT&CK:** DefenseEvasion; T1562 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
+- **Evidence and correlation confidence:** Exact tenant + actor + policy + time; explicit added exclusion values.
+- **Detection rationale:** Require policy-specific Graph write and Entra audit showing new exclusion values for users, groups, roles or applications. Compare actual old and new arrays; generic updates are handled by MG73.
+- **Tuning / false positives / coverage:** Confirm audit contains complete old/new JSON; incremental or differently shaped fields may be missed. Exclusions may be approved for break-glass accounts.
+- **Analyst investigation:** Inspect all audit events for the policy, actual new exclusion scope and approval.
+- **Files:** [ARM JSON](templates/MG88.json) · [Detection KQL](queries/MG88.kql) · [Native authentication correlation KQL](correlations/MG88.kql).
+
+<a id="mg89"></a>
+#### MG89 — Authentication strength policy permits new method combinations
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **ATT&CK:** DefenseEvasion; T1562 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
+- **Evidence and correlation confidence:** Exact tenant + actor + policy + time; explicit method delta.
+- **Detection rationale:** Require mutation to an authentication strength policy with audit old/new method combinations. A newly permitted combination is a change candidate, not necessarily a downgrade.
+- **Tuning / false positives / coverage:** Compare method combinations against the approved strength policy. Audit representation and completeness require validation.
+- **Analyst investigation:** Confirm whether the new combination actually reduces phishing resistance and which CA policies reference it.
+- **Files:** [ARM JSON](templates/MG89.json) · [Detection KQL](queries/MG89.kql) · [Native authentication correlation KQL](correlations/MG89.kql).
+
+<a id="mg90"></a>
+#### MG90 — SharePoint site application permission created or modified
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** Persistence, PrivilegeEscalation; T1098 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect successful permission POST/PATCH scoped to a SharePoint site. Site grant resource may target an app; Graph metadata does not identify recipient or role.
+- **Tuning / false positives / coverage:** Expected Sites.Selected administration must be approved. Avoid equating the caller app with the permission recipient.
+- **Analyst investigation:** Inspect site permissions, recipient app identity, role and approval; cross-check SharePoint administration audit.
+- **Files:** [ARM JSON](templates/MG90.json) · [Detection KQL](queries/MG90.kql) · [Native authentication correlation KQL](correlations/MG90.kql).
+
+<a id="mg91"></a>
+#### MG91 — Unapproved Graph change notification subscription created
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** Collection, Persistence; T1119 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), `Watchlist:MGApprovedSubscriptionApps`.
+- **Evidence and correlation confidence:** Graph subscription creation + reviewed app inventory; no callback or resource proof.
+- **Detection rationale:** Detect subscription creation by an app ID not listed in reviewed notification-client inventory. Resource and callback URL are in the request body, not Graph metadata.
+- **Tuning / false positives / coverage:** Populate approved notification applications; an empty inventory alerts on every successful subscription creation.
+- **Analyst investigation:** Inspect subscription owner, resource, notification destination and authorization via approved administration tools.
+- **Files:** [ARM JSON](templates/MG91.json) · [Detection KQL](queries/MG91.kql) · [Native authentication correlation KQL](correlations/MG91.kql).
+
+<a id="mg92"></a>
+#### MG92 — Unfamiliar app modifies or reauthorizes Graph subscriptions
+
+- **Severity / schedule:** Medium | frequency `PT30M` | query period `P14D` | disabled by default.
+- **ATT&CK:** Persistence; T1098 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect a successful PATCH to a subscription or reauthorization POST from an app absent from its preceding subscription modification history. Does not duplicate initial creation (MG91).
+- **Tuning / false positives / coverage:** Many subscriptions renew regularly; 14 days may not cover infrequent workloads. Require an established inventory before escalating.
+- **Analyst investigation:** Review subscription ownership, resource and destination; verify expected renewal.
+- **Files:** [ARM JSON](templates/MG92.json) · [Detection KQL](queries/MG92.kql) · [Native authentication correlation KQL](correlations/MG92.kql).
+
+<a id="mg93"></a>
+#### MG93 — Unusual Graph delta-query collection
+
+- **Severity / schedule:** Medium | frequency `PT30M` | query period `P14D` | disabled by default.
+- **ATT&CK:** Collection; T1119 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect 30 or more successful delta-read requests in an hour by actor/app/resource family when no previous delta reads for that family appear in the older 14-day baseline.
+- **Tuning / false positives / coverage:** Normal synchronization apps use delta queries. Track baseline and approved clients; do not expose opaque delta tokens.
+- **Analyst investigation:** Review request family, historical sync jobs and related workload audit; delta reads do not prove collected data.
+- **Files:** [ARM JSON](templates/MG93.json) · [Detection KQL](queries/MG93.kql) · [Native authentication correlation KQL](correlations/MG93.kql).
+
+<a id="mg94"></a>
+#### MG94 — Emergency access identity uses Microsoft Graph
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** InitialAccess, PrivilegeEscalation; T1078 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), `Watchlist:MGEmergencyAccounts`.
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Alert on any successful Graph request by a configured emergency access user. This watchlist is separate from ordinary priority identities.
+- **Tuning / false positives / coverage:** Maintain only emergency user Entra object IDs. Routine tests should be documented, not silently excluded.
+- **Analyst investigation:** Verify emergency access approval, sign-in state, token and action.
+- **Files:** [ARM JSON](templates/MG94.json) · [Detection KQL](queries/MG94.kql) · [Native authentication correlation KQL](correlations/MG94.kql).
+
+<a id="mg95"></a>
+#### MG95 — High-impact workload identity uses new network after risk event
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P14D` | disabled by default.
+- **ATT&CK:** CredentialAccess, Collection; T1078 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AADServicePrincipalRiskEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadserviceprincipalriskevents).
+- **Evidence and correlation confidence:** New network + exact SP/app/time risk event; not proof of compromise.
+- **Detection rationale:** Require a successful app-only high-impact Graph request on a new IPv4 /24 or IPv6 /64, established historical SP activity, and a prior active medium/high service principal risk event. Distinct from generic new IP and risk snapshot rules.
+- **Tuning / false positives / coverage:** Cloud egress rotation and risk-event lateness matter. Risk source has workspace TenantId, not a resource tenant; enforce single-resource-tenant boundary.
+- **Analyst investigation:** Check risk type, credential history, network ownership and actual permission usage.
+- **Files:** [ARM JSON](templates/MG95.json) · [Detection KQL](queries/MG95.kql) · [Native authentication correlation KQL](correlations/MG95.kql).
+
+<a id="mg96"></a>
+#### MG96 — Deleted application or service principal restored
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **ATT&CK:** Persistence; T1098 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/auditlogs).
+- **Evidence and correlation confidence:** Exact tenant + actor + target ID + restore audit.
+- **Detection rationale:** Detect successful directory deleted-item restore, with corresponding audit confirming that the restored object is an application or service principal. Not credential rotation.
+- **Tuning / false positives / coverage:** Restore during recovery may be legitimate; audit type and action names vary.
+- **Analyst investigation:** Confirm restored object, prior deletion, current credentials, owners and grants.
+- **Files:** [ARM JSON](templates/MG96.json) · [Detection KQL](queries/MG96.kql) · [Native authentication correlation KQL](correlations/MG96.kql).
+
+<a id="mg97"></a>
+#### MG97 — Graph synchronization job change followed by provisioning
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P1D` | disabled by default.
+- **ATT&CK:** Persistence, PrivilegeEscalation; T1136 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AADProvisioningLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadprovisioninglogs).
+- **Evidence and correlation confidence:** Tenant + SP + chronological provisioning, not per-object proof.
+- **Detection rationale:** Correlate Graph service principal synchronization job writes with successful provisioning for the same service principal in the following six hours. Anchor on the actual provisioning and request time.
+- **Tuning / false positives / coverage:** Provisioning ServicePrincipal JSON shape is tenant-dependent; verify object ID mapping. Normal provisioning and job lifecycle often trigger.
+- **Analyst investigation:** Review job ID, provisioning targets, configuration delta and admin approval.
+- **Files:** [ARM JSON](templates/MG97.json) · [Detection KQL](queries/MG97.kql) · [Native authentication correlation KQL](correlations/MG97.kql).
+
+<a id="mg98"></a>
+#### MG98 — Entra agent identity or blueprint configuration mutation
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** Persistence, PrivilegeEscalation; T1098 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), `Watchlist:MGAgentIdentities`.
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Detect typed agent API mutations and Graph writes targeting inventory-verified agent app or service-principal IDs. General AI-client API behavior remains MG84.
+- **Tuning / false positives / coverage:** Keep application/service principal object IDs (not client IDs) current. Typed creation and inventory-based update are different evidence.
+- **Analyst investigation:** Review agent blueprint, sponsors, owners and permissions; validate agent entity type using authoritative Entra inventory.
+- **Files:** [ARM JSON](templates/MG98.json) · [Detection KQL](queries/MG98.kql) · [Native authentication correlation KQL](correlations/MG98.kql).
+
+<a id="mg99"></a>
+#### MG99 — Microsoft MCP Server for IT Admins sensitive Graph activity
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `PT3H` | disabled by default.
+- **ATT&CK:** Collection, PrivilegeEscalation; T1213 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs).
+- **Evidence and correlation confidence:** Graph request signal; validate actual target and authorisation.
+- **Detection rationale:** Monitor the Microsoft-documented MCP client AppId and detect successful sensitive writes or a burst of at least 30 sensitive reads in 30 minutes. Distinct attribution, independent of the generic AI watchlist.
+- **Tuning / false positives / coverage:** Verify Microsoft AppId and deployment cloud; authorized administration can be extensive. Logs do not include prompts, intent or tool arguments.
+- **Analyst investigation:** Confirm operator, tool authorization, actual API requests and change ticket.
+- **Files:** [ARM JSON](templates/MG99.json) · [Detection KQL](queries/MG99.kql) · [Native authentication correlation KQL](correlations/MG99.kql).
+
+<a id="mg100"></a>
+#### MG100 — Risk event, privileged directory change and sensitive Graph access
+
+- **Severity / schedule:** High | frequency `PT30M` | query period `P7D` | disabled by default.
+- **ATT&CK:** PrivilegeEscalation, Collection; T1078, T1213 (indicative).
+- **Detection dependencies:** [MicrosoftGraphActivityLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [AADUserRiskEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aaduserriskevents).
+- **Evidence and correlation confidence:** Same user, tenant of both Graph requests and three-stage time sequence; risk event identity match.
+- **Detection rationale:** Require a medium/high active user risk event, later identity-related Graph write, and subsequent sensitive Graph access by the same user in the same resource tenant. Three distinct stages, not a generic risk alert.
+- **Tuning / false positives / coverage:** Risk source does not carry resource tenant ID; enforce single tenant. Risk events can be delayed; service operators may act legitimately.
+- **Analyst investigation:** Inspect risk type, privileged mutation target, separate sensitive request and token evidence; do not infer causality from chronology alone.
+- **Files:** [ARM JSON](templates/MG100.json) · [Detection KQL](queries/MG100.kql) · [Native authentication correlation KQL](correlations/MG100.kql).
+
 ## Additional native correlation pivots
 
 ### A. Shared authentication enrichment used in every per-rule correlation file
@@ -1387,6 +1578,10 @@ MicrosoftGraphActivityLogs
 4. Correlate URL click, endpoint/device evidence, Defender alert and Azure/Intune activity only at supported identity/session/target/time granularity. Do not infer causality solely from temporal proximity.
 5. Preserve relevant event IDs and protected evidence; perform response and containment through approved incident process.
 
+## v2.0 operations and additional native correlations
+
+See [operational guide](docs/OPERATIONS.md), [coverage matrix and outstanding gaps](docs/COVERAGE.md), [health checks](operations/README.md), [investigation workbook](workbook/README.md) and [enrichment playbook](playbook/README.md). The base rule templates remain disabled and use static severity; the optional risk and incident-grouping exports are deliberate opt-ins. No workbook, playbook, rule or automation is deployed automatically.
+
 ## References
 
 The following Microsoft documentation was used for schema and design verification. Exact event values, query evaluation, permissions and content availability remain tenant-dependent.
@@ -1413,6 +1608,8 @@ The following Microsoft documentation was used for schema and design verificatio
 - [Azure CLI Logs query validation](https://learn.microsoft.com/en-us/cli/azure/monitor/log-analytics#az-monitor-log-analytics-query)
 - [Purview sharing audit target types](https://learn.microsoft.com/en-us/purview/audit-log-sharing)
 - [Microsoft Sentinel audit grant role reference](https://github.com/Azure/Azure-Sentinel/blob/master/Detections/AuditLogs/ServicePrincipalAssignedAppRoleWithSensitiveAccess.yaml)
+- [Microsoft Entra Agent ID logs](https://learn.microsoft.com/en-us/entra/agent-id/sign-in-audit-logs-agents)
+- [Authentication strength combinations action](https://learn.microsoft.com/en-us/graph/api/authenticationstrengthpolicy-updateallowedcombinations)
 - [GitHub README size limit](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes)
 
 ### Table references
@@ -1437,7 +1634,16 @@ The following Microsoft documentation was used for schema and design verificatio
 - [IntuneAuditLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/intuneauditlogs)
 - [AzureActivity](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/azureactivity)
 - [ThreatIntelIndicators](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/threatintelindicators)
+- [AADProvisioningLogs](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadprovisioninglogs)
+- [AADUserRiskEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aaduserriskevents)
+- [AADServicePrincipalRiskEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/aadserviceprincipalriskevents)
+- [CloudAppEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/cloudappevents)
+- [BehaviorAnalytics](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/behavioranalytics)
+- [DeviceNetworkEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/devicenetworkevents)
+- [DeviceProcessEvents](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/deviceprocessevents)
+- [SecurityAlert](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityalert)
+- [SecurityIncident](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/securityincident)
 
 ### Validation statement
 
-Local checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 19 Azure Monitor tables, and synthetic route/permission/regression assertions. These Python tests do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.
+Local checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 28 Azure Monitor tables, and synthetic route/permission/regression assertions. These Python tests do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.

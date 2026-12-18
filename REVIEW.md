@@ -1,4 +1,4 @@
-# Detection pack engineering review — v1.1.0 and v1.2.0
+# Detection pack engineering review — v1.1.0, v1.2.0 and v2.0.0
 
 Reviewed 2026-12-18. All 85 candidate IDs and deterministic Sentinel analytics-rule GUIDs are retained. The repository's original pack is not a Microsoft-supported solution. This revision audits structure, documented schemas and detection semantics; no live tenant was accessible.
 
@@ -152,3 +152,27 @@ python live_validate.py --workspace-id "$WORKSPACE_CUSTOMER_ID" --subscription "
 Use `--correlation` to validate the native auth enrichment variant. Then use `deploy.py --validate` with explicit resource group/subscription/workspace and only the selected rule. Understand the workload audit matching limitations before enabling.
 
 References: Microsoft's [Graph schema](https://learn.microsoft.com/en-us/azure/azure-monitor/reference/tables/microsoftgraphactivitylogs), [linkable identifiers](https://learn.microsoft.com/en-us/entra/identity/authentication/how-to-authentication-track-linkable-identifiers), [role grant reference](https://github.com/Azure/Azure-Sentinel/blob/master/Detections/AuditLogs/ServicePrincipalAssignedAppRoleWithSensitiveAccess.yaml), [Purview sharing auditing](https://learn.microsoft.com/en-us/purview/audit-log-sharing), [ARM schema](https://learn.microsoft.com/en-us/azure/templates/microsoft.securityinsights/2024-03-01/alertrules), [Azure CLI](https://learn.microsoft.com/en-us/cli/azure/monitor/log-analytics#az-monitor-log-analytics-query), [GitHub README limits](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-readmes).
+
+## v2.0 additional review
+
+All earlier IDs and individual detection queries remain stable. Fifteen new rules extend coverage; review the [coverage matrix](docs/COVERAGE.md), [operations guide](docs/OPERATIONS.md), and [native pivots](operations/README.md). The independent candidate list below documents complementary evidence, not live tested results.
+
+| ID | Rule-specific review | Remaining caveat |
+|---|---|---|
+| MG86 | Cross-tenant policy writes scoped to documented route. | Verify real before/after config. |
+| MG87 | External identity provider and federation paths. | Verify trust settings; legitimate maintenance. |
+| MG88 | Require explicit newly excluded objects, tenant, policy, actor and time. | Audit JSON can differ or be partial. |
+| MG89 | Correct updateAllowedCombinations action; require explicit added methods and target. | New method is not automatically weaker. |
+| MG90 | Separate site permission grant/change from sharing links. | Request body does not establish recipient. |
+| MG91 | Successful subscription creation outside reviewed inventory. | Subscription resource/callback not logged. |
+| MG92 | Subscription modification/reauthorization novelty, not creation. | Sparse or short history. |
+| MG93 | Delta read volume with resource-family novelty. | Sync traffic expected. |
+| MG94 | Emergency user object ID inventory, any successful Graph call. | Inventory and approved tests. |
+| MG95 | Established workload, new network prefix, high-impact claims, prior active risk event. | Single tenant and licensed risk events. |
+| MG96 | Restore request and actual app/SP restore audit target. | Audit target shapes vary. |
+| MG97 | Tenant and synchronization SP to provisioning event sequence. | ServicePrincipal JSON shape, audit arrival. |
+| MG98 | Typed agent API and authoritative agent object inventory. | Agent changes may be legitimate. |
+| MG99 | Documented MCP app ID and sensitive behavior. | Prompts and intent not visible. |
+| MG100 | User risk, earlier privileged write, later sensitive Graph request. | Correlation is chronology, not causal proof. |
+
+Live KQL compilation and actual Azure deployment remain unverified. New operations include a fail-closed resource-tenant guard, optional same-request incident grouping, explicitly weighted analyst scoring, 30/60/90-day baseline hunting and a deployment-disabled enrichment workflow. Existing rule alert grouping defaults remain unchanged.

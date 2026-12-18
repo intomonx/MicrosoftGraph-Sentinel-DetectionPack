@@ -1,0 +1,6 @@
+// Quantify duplicate rows, without removing evidence or mutating the table.
+MicrosoftGraphActivityLogs
+| where TimeGenerated>=ago(1d) and isnotempty(RequestId)
+| summarize Copies=count(), FirstEvent=min(TimeGenerated), LastEvent=max(TimeGenerated) by AadTenantId,RequestId
+| where Copies>1
+| summarize DuplicateRequestIds=count(),ExtraRows=sum(Copies-1),MaxCopies=max(Copies) by AadTenantId

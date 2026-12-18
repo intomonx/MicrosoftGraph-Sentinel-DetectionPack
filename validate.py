@@ -29,14 +29,14 @@ def balanced(q):
             assert stack and stack.pop()=='([{'[')]}'.index(c)], (i,c)
         i+=1
     assert not stack and quote is None,(stack,quote)
-ids=[f'MG{i:02}' for i in range(1,86)]
+ids=[f'MG{i:02}' for i in range(1,101)]
 assert [x['id'] for x in m]==ids
-assert len(set(r['guid'] for r in m))==85
-assert len(list((P/'templates').glob('*.json')))==85
-assert len(list((P/'queries').glob('*.kql')))==85
-assert len(list((P/'correlations').glob('*.kql')))==85
+assert len(set(r['guid'] for r in m))==100
+assert len(list((P/'templates').glob('*.json')))==100
+assert len(list((P/'queries').glob('*.kql')))==100
+assert len(list((P/'correlations').glob('*.kql')))==100
 aggregate=aggregate_template(m)
-assert len(aggregate['resources'])==85
+assert len(aggregate['resources'])==100
 assert aggregate['parameters']['enabled']['defaultValue'] is False
 queries=set()
 normalized=set()
@@ -79,12 +79,12 @@ for i,r in enumerate(m):
     assert readme.count(f']({r["correlation"]})')==1
     assert q.strip() not in readme
     assert cq.strip() not in readme
-assert len(re.findall(r"^\| MG\d{2} \|", (P/"REVIEW.md").read_text(),re.M))==85
+assert len(re.findall(r"^\| MG\d{2,3} \|", (P/"REVIEW.md").read_text(),re.M))==100
 assert (P/"README.md").stat().st_size<500*1024
 assert (P/"docs"/"CORRELATION-CATALOG.md").stat().st_size<1024
-print('PASS: 85 unique use cases, 85 JSON scheduled-rule templates, 85 detection KQL and 85 authentication correlation KQL files.')
+print('PASS: 100 unique use cases, 100 JSON scheduled-rule templates, 100 detection KQL and 100 authentication correlation KQL files.')
 print('PASS: manifest IDs, deterministic GUIDs, exact query embedding, on-demand aggregate/individual equivalence and disabled defaults.')
 print('PASS: no exact normalized detection duplicates or identical correlation queries; one README section/link set per rule, no full per-rule query copies.')
 print('PASS: supported severity enum, 5m-14d schedule bounds, declared source/watchlist presence, README anchors and lexical balance.')
 print('LIMITATION: no live Azure subscription or Kusto language service; no ARM provider validation, KQL compile/runtime, source availability, permission, alert grouping, or detection-efficacy testing performed.')
-print('Review all 85 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.')
+print('Review all 100 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.')
