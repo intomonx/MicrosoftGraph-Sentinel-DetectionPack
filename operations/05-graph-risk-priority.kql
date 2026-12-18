@@ -10,7 +10,7 @@ let Auth=union isfuzzy=true SigninLogs,AADNonInteractiveUserSignInLogs,AADServic
 MicrosoftGraphActivityLogs
 | where TimeGenerated>=ago(3h) and ResponseStatusCode between (200..299) and isnotempty(AadTenantId) and isnotempty(RequestId)
 | summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
-| extend RawPath=tolower(coalesce(tostring(parse_url(RequestUri).Path),tostring(split(RequestUri,"?")[0])))
+| extend RawPath=tolower(strcat("/",trim_start(@"/+",replace_regex(tostring(split(tostring(split(RequestUri,"?")[0]),"#")[0]),@"(?i)^https?://[^/]+",""))))
 | extend Path=replace_regex(RawPath,@"^/(v1\.0|beta)(/|$)","/")
 | extend PrivilegedClaim=strcat(Roles," ",Scopes) matches regex HighClaims, Write=RequestMethod in~ ("POST","PATCH","PUT","DELETE"),
     Sensitive=Path matches regex @"^/(me|users/[^/]+)/(messages|mailfolders|sendmail|drive)(/|$)|^/(sites|drives|teams|chats|policies|rolemanagement|applications|serviceprincipals)(/|$)"

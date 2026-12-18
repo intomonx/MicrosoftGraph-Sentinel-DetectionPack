@@ -1,11 +1,11 @@
-// v1.1 reviewed candidate; assumes one resource tenant in the workspace.
+// Graph detection candidate for a single resource tenant.
 // Keep RequestUri unchanged as evidence. Path is a normalized classification key.
 let G = (Span:timespan) {
     MicrosoftGraphActivityLogs
     | where TimeGenerated >= ago(Span)
     | where isnotempty(RequestId)
     | summarize arg_max(TimeGenerated, *) by AadTenantId, RequestId
-    | extend RawPath=coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri,"?")[0]))
+    | extend RawPath=strcat("/",trim_start(@"/+",replace_regex(tostring(split(tostring(split(RequestUri,"?")[0]),"#")[0]),@"(?i)^https?://[^/]+","")))
     | extend RawPath=replace_regex(RawPath, @"(?i)^/(v1\.0|beta)(/|$)", "/")
     | extend Path=tolower(RawPath)
     | extend NormalizedIP=coalesce(tostring(parse_ipv6(IPAddress)),IPAddress),
@@ -15,8 +15,8 @@ let G = (Span:timespan) {
              TargetUser=extract(@"^/users/([^/]+)",1,Path),
              Family=extract(@"^/([^/]+)",1,Path),
              IsMail=Path matches regex @"^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)",
-             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
-             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)"
+             IsFiles=Path matches regex @"^/(drives?|sites)(/|$)|^/shares/[^/]+/driveitem(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)",
+             IsTeams=Path matches regex @"^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams|teamwork)(/|$)"
     | extend IsSensitive=IsMail or IsFiles or IsTeams,
              MailboxKey=tolower(iff(Path startswith "/me/",UserId,TargetUser))
     | where isnotempty(ActorKey)

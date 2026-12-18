@@ -46,8 +46,8 @@ def path_class(uri):
     # Python model of KQL route classifier, not an execution of KQL.
     path=re.sub(r'^/(v1\.0|beta)(/|$)','/',urlsplit(uri).path,flags=re.I).lower()
     mail=bool(re.search(r'^/(me|users/[^/]+)/(mailfolders|messages|mailboxsettings|sendmail)(/|$)',path))
-    files=bool(re.search(r'^/(drives?|sites)(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)',path))
-    teams=bool(re.search(r'^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams)(/|$)',path))
+    files=bool(re.search(r'^/(drives?|sites)(/|$)|^/shares/[^/]+/driveitem(/|$)|^/(me|users/[^/]+|groups/[^/]+)/(drives?)(/|$)',path))
+    teams=bool(re.search(r'^/(teams|chats|teamwork)(/|$)|^/(me|users/[^/]+)/(chats|joinedteams|teamwork)(/|$)',path))
     return (mail,files,teams)
 class Review(unittest.TestCase):
     def test_all_28_table_contracts(self):

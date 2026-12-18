@@ -8,7 +8,7 @@ let P=AADProvisioningLogs
 MicrosoftGraphActivityLogs
 | where TimeGenerated>=ago(3h) and isnotempty(RequestId)
 | summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
-| extend Path=tolower(coalesce(tostring(parse_url(RequestUri).Path),tostring(split(RequestUri,"?")[0])))
+| extend Path=tolower(strcat("/",trim_start(@"/+",replace_regex(tostring(split(tostring(split(RequestUri,"?")[0]),"#")[0]),@"(?i)^https?://[^/]+",""))))
 | extend Path=replace_regex(Path,@"^/(v1\.0|beta)(/|$)","/"),TenantKey=tolower(AadTenantId)
 | extend TargetSP=extract(@"^/serviceprincipals/([^/]+)/synchronization/",1,Path)
 | where isnotempty(TargetSP)

@@ -8,7 +8,7 @@ BASE=r'''// Microsoft Graph activity logs; single Entra tenant per workspace is 
 let G = (window:timespan) {
     MicrosoftGraphActivityLogs
     | where TimeGenerated >= ago(window)
-    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = tolower(strcat("/",trim_start(@"/+",replace_regex(tostring(split(tostring(split(RequestUri,"?")[0]),"#")[0]),@"(?i)^https?://[^/]+",""))))
     | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
     | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
              Ok = ResponseStatusCode between (200 .. 299),
@@ -677,6 +677,25 @@ r['logic']='Match successful file API read to token-linked workload audit with a
 r['period']='P14D'
 r['tune']='Any nonempty label is broad; filter high-sensitivity label IDs. New integrations and stale baselines can trigger. Validate app and identity ownership.'
 
+from review_rules import BASE as REVIEWED_BASE
+# Self-contained tenant-side smoke test using the actual shared KQL classification lines.
+cases = r"""// Synthetic input only. Success returns zero rows. A row identifies the failed case.
+datatable(RequestUri:string,Expected:string,Mail:bool,Files:bool,Teams:bool)
+[
+ "https://graph.microsoft.com/v1.0/me/messages?$top=10","/me/messages",true,false,false,
+ "https://graph.microsoft.us/BETA/Users/A/CHATS/getAllMessages","/users/a/chats/getallmessages",false,false,true,
+ "/v1.0/teams/T/channels/C/messages","/teams/t/channels/c/messages",false,false,true,
+ "beta/users/a/teamwork/installedApps","/users/a/teamwork/installedapps",false,false,true,
+ "/drives/X/items/Y/content#section","/drives/x/items/y/content",false,true,false,
+ "https://graph.microsoft.com/v1.0/shares/ID/driveItem/content","/shares/id/driveitem/content",false,true,false,
+ "/me/drive/root:/A%2FB/file.docx:/content","/me/drive/root:/a%2fb/file.docx:/content",false,true,false,
+ "/users/x?$filter=/me/messages","/users/x",false,false,false,
+ "https://graph.microsoft.com/v1.0/$batch","/$batch",false,false,false
+]
+| extend UserId="u",ServicePrincipalId="",AppId="",IPAddress="",ResponseStatusCode=200, RequestMethod="GET"
+"""
+route=REVIEWED_BASE[REVIEWED_BASE.index('    | extend RawPath='):REVIEWED_BASE.index('    | extend IsSensitive=')]
+(P/'checks'/'routes.kql').write_text(cases+route+'| where Path != Expected or IsMail != Mail or IsFiles != Files or IsTeams != Teams\n| project RequestUri,Expected,Path,IsMail,IsFiles,IsTeams\n')
 from review_rules import review
 review(RULES, BASE, AUDIT, OFFICE, IDENTITY, SIGNINS)
 from extended_rules import add_extended, CATEGORY
