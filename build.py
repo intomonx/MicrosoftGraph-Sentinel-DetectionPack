@@ -837,7 +837,7 @@ for alias,desc in [('MGPriorityIdentities','Add privileged and executive identit
 # Documentation. Each rule links to self-contained detection, correlation and ARM files.
 header='''# Microsoft Graph activity logs — detection engineering pack
 
-**Version:** 2.1.0 | **Documentation date:** 2026-12-18 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
+**Version:** 2.1.0 | **Documentation date:** 2026-12-19 | **Target:** Microsoft Sentinel scheduled analytics rules (Azure Monitor / Log Analytics)
 
 > Status: **engineering candidates, disabled by default**. This pack implements 100 proposed use cases from the preceding catalogue. It is not a Microsoft-maintained rule collection and is not certified or tenant-tested. There are 100 separate ARM templates, with an aggregate export available on demand; review the [engineering audit report](REVIEW.md) before using a rule. A deployment can create or update analytics rules but does not enable collection, install connectors, create watchlists, or establish permission to access data. Do not deploy blindly to production. Some low-coverage correlations intentionally require the matching audit event; a missing match is not evidence that a behavior did not occur.
 
@@ -860,13 +860,13 @@ manifest.json                Machine-readable rule inventory and metadata
 queries/MG01.kql ... MG100.kql
 correlations/MG01.kql ... MG100.kql  Full detection + token-linked sign-in investigator
 templates/MG01.json ... MG100.json   Individual ARM deployments
-export_pack.py                     Generate aggregate ARM and CSV inventory on demand
+export_pack.py                     Generate ARM, CSV, Markdown and optional hunting KQL
 parameters.example.json             Existing workspace parameter example
 deploy.py                           Optional guarded Azure CLI deployment helper
 watchlists/                         Seven example inventory CSVs + setup notes
 validate.py                         Local structure/inventory checker
 validation-report.txt               Offline checks and limitations
-REVIEW.md                           Detailed v1.1 rule-by-rule audit
+REVIEW.md                           Review history and rule-by-rule findings
 schema-snapshot.json                Published source column names/types, date and provenance
 test_review.py                      Offline source contracts and synthetic regression cases
 live_validate.py                    Opt-in query validation in your Azure workspace
@@ -874,6 +874,8 @@ docs/CORRELATION-CATALOG.md         Redirect to the consolidated catalogue
 review_rules.py                     Reproducible v1.1 corrections
 extended_rules.py                   15 additional v2.0 candidate rules
 operations/                         Native pivots, scoring, health and baselines
+pivots/                             Six focused investigation queries
+checks/                             Typed KQL analyzer and synthetic route test
 workbook/                           Sentinel investigation workbook
 playbook/                           Opt-in managed identity enrichment workflow
 .github/workflows/                  Offline regression CI
@@ -917,7 +919,7 @@ All individual detection queries retain a representative Graph event (for aggreg
 
 ### Scheduling, noise and privacy
 
-- 30-minute frequency and 3-hour recent Graph window are uniform starting values. Longer query periods (1/7/14 days) make audit, identity snapshots and baselines available. The queries explicitly filter each source. 14 days is the initial scheduled analytics lookback limit; longer historical inventories need a managed summary or hunting workflow outside these templates.
+- 30-minute frequency and 3-hour recent Graph window are uniform starting values. Longer query periods (1/2/7/14 days) make audit, identity snapshots and baselines available. The queries explicitly filter each source. 14 days is the initial scheduled analytics lookback limit; longer historical inventories need a managed summary or hunting workflow outside these templates.
 - Delivery commonly takes up to 30 minutes and occasionally up to two hours. A 3-hour overlap is intentional. Measure ingestion delays by source. Overlaps can re-alert: the templates create one alert per execution and leave cross-execution incident grouping disabled to avoid merging unrelated multi-actor alerts. Each execution can still repeat results due to overlap; configure deduplication/grouping after tenant review. Adjust to your operational model and test volume before enabling. Do not restrict every correlation to ingestion_time() alone because late arrival on the right side can suppress a real correlation.
 - Baseline rules exclude the current three-hour window. Active-bucket averages are an initial sensitivity choice; normal business hours, holiday effects and sparse app histories affect results. Tune on at least 14 days of data, and use approved maintenance windows, app owners, expected workloads and network ranges. Buckets can split activity at boundaries.
 - Keep alerts disabled until dependency and behavioral review. Sentinel supports High, Medium, Low, Informational (not Critical); candidate Critical cases use High. MITRE mappings are indicative, not proof of a technique. Request URIs may contain sensitive identifiers or parameters. Restrict query output permissions; templates attach selected IDs, not entire raw URIs as custom alert details.
@@ -955,6 +957,7 @@ Alternatively use Azure Portal **Deploy a custom template** and load a file. ARM
 python3 export_pack.py --format all
 # exports/deploy-all.json
 # exports/manifest.csv
+# exports/MicrosoftGraph-KQL-Catalog-v2.1.md
 ```
 
 The generated `exports/deploy-all.json` contains all 100 rules and defaults to disabled. Do not deploy it unless the entire pack's dependencies are confirmed available; provider/query checks may reject missing dependencies even when disabled. Individual templates are recommended for tenant-specific selection. No tenant has been accessed or altered during creation of this pack.
@@ -1184,7 +1187,23 @@ MicrosoftGraphActivityLogs
 4. Correlate URL click, endpoint/device evidence, Defender alert and Azure/Intune activity only at supported identity/session/target/time granularity. Do not infer causality solely from temporal proximity.
 5. Preserve relevant event IDs and protected evidence; perform response and containment through approved incident process.
 
-## v2.0 operations and additional native correlations
+## v2.1 operations and additional native correlations
+
+Use the [direct KQL index](docs/COVERAGE.md#matrix) to open either standalone query for any rule. Run the [six additional hunts](pivots/README.md) for role claims, identity providers, beta APIs, Conditional Access, request tracing, duration and Defender workload tokens. No new scheduled rule IDs are introduced.
+
+For the [synthetic route test](checks/routes.kql), a correct result has zero rows. It tests absolute and relative URIs, version prefixes, query strings, fragments and encoded file paths. A 302 redirect on a recognized drive content route counts as a request in MG63, MG65 and MG69. It never counts as downloaded payload bytes in MG64. The ten rules with a full day of preceding audit evidence scan 27 hours under a two-day query period.
+
+The optional workload export covers MG51–55, MG58–60, MG62–64, MG68 and MG70–72. It omits only the optional Office evidence from those hunting queries. MG58 still requires AuditLogs. MG56, MG61, MG65–67 and MG69 rely on actual Office evidence and have no fallback. Use the standard query when the table is available.
+
+~~~bash
+python3 export_pack.py --format markdown
+python3 export_pack.py --format without-office
+python3 live_validate.py --subscription SUB --workspace-id WORKSPACE_GUID --extras
+~~~
+
+The first command produces exports/MicrosoftGraph-KQL-Catalog-v2.1.md with the full KQL and per-rule explanations. The second writes exports/without-office/. The third prints a read-only plan for 13 operations queries, five Sentinel hunts and the route test. Review cost and the 91-day baseline scope before adding --execute --count. Run the Defender hunt separately in advanced hunting.
+
+[Graph file content](https://learn.microsoft.com/graph/api/driveitem-get-content?view=graph-rest-1.0) · [Teams channel export](https://learn.microsoft.com/graph/api/channel-getallmessages?view=graph-rest-1.0) · [Entra audit names](https://learn.microsoft.com/entra/identity/monitoring-health/reference-audit-activities) · [Kusto URL parsing](https://learn.microsoft.com/kusto/query/parse-url-function)
 
 See [operational guide](docs/OPERATIONS.md), [coverage matrix and outstanding gaps](docs/COVERAGE.md), [health checks](operations/README.md), [investigation workbook](workbook/README.md) and [enrichment playbook](playbook/README.md). The base rule templates remain disabled and use static severity; the optional risk and incident-grouping exports are deliberate opt-ins. No workbook, playbook, rule or automation is deployed automatically.
 
@@ -1196,11 +1215,11 @@ The following Microsoft documentation was used for schema and design verificatio
 for title,url in EXTRA_LINKS:readme.append(f'- [{title}]({url})\n')
 readme.append('\n### Table references\n\n')
 for title,url in SOURCELINKS.items():readme.append(f'- [{title}]({url})\n')
-readme.append('\n### Validation statement\n\nLocal checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 28 Azure Monitor tables, and synthetic route/permission/regression assertions. These Python tests do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.\n')
+readme.append('\n### Validation statement\n\nLocal checks verify inventory, deterministic IDs, JSON structure, template/query equivalence, dependency declarations, schedules, disabled defaults, lexical balance, documented column contracts for 28 Azure Monitor tables, and synthetic route/permission/regression assertions. GitHub Actions also uses Microsoft.Azure.Kusto.Language to check syntax and column references against 34 typed table schemas. The watchlist helper is modeled with SearchKey. These checks do not execute KQL. They do not replace Azure ARM validation, Kusto compilation, connector/licensing checks or tenant execution. No live environment was accessed. See validation-report.txt.\n')
 write(P/'README.md',''.join(readme))
 # Retain the old documentation path as a small redirect for existing links.
 write(P/'docs'/'CORRELATION-CATALOG.md',
       '# Correlation catalogue moved\n\n'
       'All 100 explanations and native correlation query links are now in the '
       '[single detection catalogue](../README.md#rule-catalogue-and-kql-links). '
-      'The complete executable queries remain in [correlations/](../correlations/).\n')
+      'Open [all 100 query pairs](COVERAGE.md#matrix), [additional hunts](../pivots/README.md) or [correlations/](../correlations/). Run python3 export_pack.py --format markdown for a full portable copy.\n')

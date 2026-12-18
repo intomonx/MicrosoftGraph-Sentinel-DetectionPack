@@ -1,0 +1,15 @@
+// Repeated caller-provided request IDs can signal retries. Never deduplicate on this ID.
+// Compare token-field population without returning token values or treating them as aliases.
+MicrosoftGraphActivityLogs
+| where TimeGenerated >= ago(1d) and isnotempty(RequestId) and isnotempty(AadTenantId) and isnotempty(AppId)
+| where isnotempty(ClientRequestId) and isnotempty(OperationId) and ClientRequestId != OperationId
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| extend Actor=coalesce(UserId,ServicePrincipalId,AppId)
+| summarize Requests=count(),Operations=dcount(OperationId),SampleIds=make_set(RequestId,10),
+    FirstSeen=min(TimeGenerated),LastSeen=max(TimeGenerated),Status=make_set(ResponseStatusCode,20),
+    SameTokenFields=countif(isnotempty(SignInActivityId) and SignInActivityId==UniqueTokenId),
+    DifferentTokenFields=countif(isnotempty(SignInActivityId) and isnotempty(UniqueTokenId) and SignInActivityId!=UniqueTokenId),
+    OnlyUniqueTokenId=countif(isempty(SignInActivityId) and isnotempty(UniqueTokenId))
+    by AadTenantId,Actor,AppId,ClientRequestId
+| where Operations >= 2
+| top 250 by Requests desc

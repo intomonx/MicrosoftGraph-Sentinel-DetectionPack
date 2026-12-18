@@ -23,7 +23,10 @@ actions={
   'Check_scope':{'type':'If','expression':{'and':[{'equals':[valid_scope,True]}]},'runAfter':{'Incident_ID':['Succeeded']},
     'actions':{
       'Query_Graph':{'type':'Http','inputs':{'method':'POST','uri':"@concat('https://api.loganalytics.io/v1/workspaces/',parameters('workspaceCustomerId'),'/query')",'headers':{'Content-Type':'application/json'},'body':{'query':query,'timespan':'P7D'},'authentication':{'type':'ManagedServiceIdentity','audience':'https://api.loganalytics.io'}},'runAfter':{}},
-      'Write_comment_if_enabled':{'type':'If','expression':{'and':[{'equals':["@parameters('writeComment')",True]}]},'runAfter':{'Query_Graph':['Succeeded']},'actions':{
+      'Write_comment_if_enabled':{'type':'If','expression':{'and':[{'equals':["@parameters('writeComment')",True]},
+          {'equals':["@empty(body('Query_Graph')?['error'])",True]},
+          {'equals':["@empty(body('Query_Graph')?['partialError'])",True]},
+          {'equals':["@empty(body('Query_Graph')?['tables']?[0]?['rows'])",False]}]},'runAfter':{'Query_Graph':['Succeeded']},'actions':{
          'Comment':{'type':'Http','inputs':{'method':'PUT',
           'uri':"@concat('https://management.azure.com',outputs('Incident_ID'),'/comments/',last(split(outputs('Incident_ID'),'/')),'?api-version=2025-09-01')",
           'headers':{'Content-Type':'application/json'},'authentication':{'type':'ManagedServiceIdentity','audience':'https://management.azure.com/'},

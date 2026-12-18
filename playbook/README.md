@@ -14,3 +14,5 @@ References:
 - https://learn.microsoft.com/en-us/azure/sentinel/automation/authenticate-playbooks-to-sentinel
 - https://learn.microsoft.com/en-us/azure/sentinel/playbook-triggers-actions
 - https://learn.microsoft.com/en-us/rest/api/securityinsights/incident-comments/create-or-update
+
+Comment writes require a successful query, returned rows, no reported error or partial error and an explicit opt-in. The playbook remains disabled by default.

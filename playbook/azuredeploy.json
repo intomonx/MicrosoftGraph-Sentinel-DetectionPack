@@ -136,6 +136,24 @@
                           "@parameters('writeComment')",
                           true
                         ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(body('Query_Graph')?['error'])",
+                          true
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(body('Query_Graph')?['partialError'])",
+                          true
+                        ]
+                      },
+                      {
+                        "equals": [
+                          "@empty(body('Query_Graph')?['tables']?[0]?['rows'])",
+                          false
+                        ]
                       }
                     ]
                   },

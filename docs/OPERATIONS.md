@@ -1,4 +1,4 @@
-# v2.0 operational safeguards and correlation
+# Operational safeguards and correlation
 
 ## Single resource tenant boundary
 

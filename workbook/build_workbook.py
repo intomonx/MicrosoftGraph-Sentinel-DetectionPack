@@ -17,3 +17,9 @@ doc={'$schema':'https://schema.management.azure.com/schemas/2019-04-01/deploymen
      'variables':{'notebookJson':json.dumps(notebook,ensure_ascii=False,separators=(',',':'))},
      'resources':[{'type':'Microsoft.Insights/workbooks','apiVersion':'2023-06-01','name':"[parameters('workbookName')]",'location':"[parameters('location')]",'kind':'shared','properties':{'displayName':'Microsoft Graph investigation and health','category':'sentinel','sourceId':"[parameters('workspaceResourceId')]",'version':'Notebook/1.0','serializedData':"[replace(variables('notebookJson'), '__WORKSPACE_RESOURCE_ID__', parameters('workspaceResourceId'))]"}}]}
 (P/'azuredeploy.json').write_text(json.dumps(doc,indent=2)+'\n')
+
+# Keep the separate health rule in sync with the same operational KQL.
+health_path=ROOT/'operations/health-template.json'
+health=json.loads(health_path.read_text())
+health['resources'][0]['properties']['query']=(ROOT/'operations/01-log-health.kql').read_text().rstrip()+'\n| where Health != "Recent activity"\n| extend TimeGenerated=now()\n'
+health_path.write_text(json.dumps(health,indent=2)+'\n')

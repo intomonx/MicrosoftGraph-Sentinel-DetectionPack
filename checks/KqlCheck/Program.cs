@@ -53,6 +53,9 @@ void Check(string label,string text,bool rule=false,bool correlation=false) {
             Console.WriteLine($"KQL ERROR {label}:{line} {d.Code} {d.Message}");
     }
 }
+var hunting = Directory.GetFiles("exports/without-office","*.kql");
+if (hunting.Length != 15) throw new Exception("Missing optional hunting query");
+foreach (var file in hunting) Check(file,File.ReadAllText(file),true);
 foreach (var folder in new[]{"queries","correlations","operations","playbook","pivots","checks"}) {
     if(!Directory.Exists(folder)) continue;
     foreach(var path in Directory.EnumerateFiles(folder,"*.kql",SearchOption.AllDirectories).Order())

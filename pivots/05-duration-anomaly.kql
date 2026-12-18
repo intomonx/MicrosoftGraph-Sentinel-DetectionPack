@@ -1,0 +1,17 @@
+// Operational hunt. Check throttling and service health before attributing slow requests.
+let Durations=(From:datetime,Until:datetime) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= From and TimeGenerated < Until and isnotempty(RequestId)
+    | where isnotempty(AadTenantId) and isnotempty(AppId) and DurationMs >= 0
+    | summarize arg_max(TimeGenerated,RequestMethod,ApiVersion,DurationMs,ResponseStatusCode) by AadTenantId,AppId,RequestId
+};
+let History=Durations(ago(7d),ago(3h))
+| summarize BaselineP95=percentile(DurationMs,95),Prior=count() by AadTenantId,AppId,RequestMethod,ApiVersion
+| where Prior >= 500;
+Durations(ago(3h),now())
+| summarize RecentP95=percentile(DurationMs,95),Requests=count(),Throttled=countif(ResponseStatusCode==429),
+    ServerErrors=countif(ResponseStatusCode between (500..599)) by AadTenantId,AppId,RequestMethod,ApiVersion
+| where Requests >= 50 and RecentP95 >= 1000
+| join kind=inner History on AadTenantId,AppId,RequestMethod,ApiVersion
+| where RecentP95 >= 3 * BaselineP95
+| order by RecentP95 desc

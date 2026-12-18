@@ -1,0 +1,13 @@
+// Defender XDR advanced hunting only. Requires both Graph and workload identity events.
+// Corroborate the service principal, client application and exact token, never IP alone.
+let Auth=EntraIdSpnSignInEvents
+| where Timestamp >= ago(7d) and ErrorCode==0 and isnotempty(UniqueTokenId)
+| where isnotempty(ServicePrincipalId) and isnotempty(ApplicationId)
+| project AuthTime=Timestamp,UniqueTokenId,ApplicationId,ServicePrincipalId,IsManagedIdentity,CorrelationId,AuthIP=IPAddress
+| summarize arg_max(AuthTime,*) by UniqueTokenId,ApplicationId,ServicePrincipalId;
+GraphAPIAuditEvents
+| where Timestamp >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(RequestId)
+| summarize arg_max(Timestamp,*) by RequestId,ServicePrincipalId,ApplicationId
+| join kind=inner Auth on $left.UniqueTokenIdentifier==$right.UniqueTokenId,ApplicationId,ServicePrincipalId
+| where AuthTime <= Timestamp+5m
+| project Timestamp,RequestId,ApplicationId,ServicePrincipalId,IsManagedIdentity,RequestMethod,ResponseStatusCode,IpAddress,AuthIP,AuthTime,CorrelationId

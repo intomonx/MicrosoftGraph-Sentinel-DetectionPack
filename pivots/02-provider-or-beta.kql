@@ -1,0 +1,19 @@
+// Review provider changes and first successful beta use separately for established clients.
+// Applications can legitimately add a federation partner or adopt preview endpoints.
+let Events=(From:datetime,Until:datetime) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= From and TimeGenerated < Until and ResponseStatusCode between (200..299)
+    | where isnotempty(RequestId) and isnotempty(AadTenantId) and isnotempty(AppId)
+    | summarize arg_max(TimeGenerated,IdentityProvider,ApiVersion,RequestMethod) by AadTenantId,AppId,RequestId
+    | extend Provider=tolower(IdentityProvider),Version=tolower(ApiVersion)
+};
+let History=Events(ago(14d),ago(3h))
+| summarize Prior=count(),KnownProviders=make_set_if(Provider,isnotempty(Provider),256),
+    KnownVersions=make_set_if(Version,isnotempty(Version),16),ActiveDays=dcount(bin(TimeGenerated,1d)) by AadTenantId,AppId
+| where ActiveDays >= 5 and Prior >= 100;
+Events(ago(3h),now())
+| join kind=inner History on AadTenantId,AppId
+| extend NewProvider=isnotempty(Provider) and array_length(KnownProviders) between (1..255) and not(set_has_element(KnownProviders,Provider)),
+         FirstBeta=Version == "beta" and array_length(KnownVersions) between (1..15) and not(set_has_element(KnownVersions,"beta"))
+| where NewProvider or FirstBeta
+| summarize Requests=count(),arg_max(TimeGenerated,RequestId,Prior,ActiveDays) by AadTenantId,AppId,Provider,Version,NewProvider,FirstBeta

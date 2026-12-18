@@ -1,4 +1,27 @@
-# Detection pack engineering review — v1.1.0, v1.2.0 and v2.0.0
+# Detection pack engineering review
+
+## Version 2.1.0 · 19 December 2026
+
+[Browse every rule and its KQL](docs/COVERAGE.md#matrix) · [Review remaining limitations](docs/COVERAGE.md#residual-coverage-register) · [Check the latest workflow](https://github.com/intomonx/MicrosoftGraph-Sentinel-DetectionPack/actions/workflows/validate.yml)
+
+All 100 scheduled analytics rule IDs are retained. Each has a detection, a standalone sign-in correlation and a disabled ARM template. The sections below record older reviews in chronological order. The following corrections supersede earlier descriptions of query behavior.
+
+| Area | Correction | What still needs confirmation |
+|---|---|---|
+| Shared route logic | Strip authority, query and fragment, preserve path encoding, normalize leading slash and Graph version. Apply to all 100 detections, their correlations and the two operational classifiers. | Run [synthetic route KQL](checks/routes.kql) and inspect real tenant URI samples. |
+| Health and response automation | Compute minutes since last event before evaluating health. Sync standalone, workbook and health ARM queries. Skip playbook comments on partial or empty query responses. | Validate ARM and connector behavior in a test workspace. |
+| MG11, MG13–18, MG44, MG48, MG58 | Read 27 hours of preceding evidence under a two-day deployment period to cover three hours of Graph activity. Separate session revocation from unrelated entitlement revocation. | Verify event timing, ingestion delay, token lifetime and reactivation semantics. |
+| MG16–17 | Classify each new credential entry independently. Match the credential key and token, reject conflicting app or service principal identifiers. | Tenant-specific modified properties and missing sign-in key IDs limit recall. |
+| MG31–32, MG39, MG42 | Separate app grants from principal discovery, include nested delegated grants, scope directory role creation and exclude grant deletion. | Verify assignment targets and PIM context. |
+| MG45–47, MG73, MG75–76 | Check object ID or UPN for user changes. Include registered, updated and deleted security info. Restrict policy paths and correlate exact deletion targets. | Actor/time associations alone do not prove a change. |
+| MG55, MG59, MG63, MG65, MG68–72 | Restrict inbox rules, message mutations, file changes and Teams posts to relevant routes. Include drive content redirects, chat and channel exports and user app installations. | Redirects cannot establish transfer. Audit or workload evidence may be unavailable. |
+| Rule MG100 | Filter the middle stage to selected mutation routes. | Check the actual administrative change in the audit trail. |
+| Query accessibility | Add direct links for each rule, a portable Markdown export, 15 hunting variants without optional workload enrichment, and six investigation queries. | Standard ARM queries still need their listed tables. |
+
+The CI analyzer binds queries to 28 Azure Monitor table contracts and six supplementary schema snapshots. Negative controls check that it rejects a syntax error and an unresolved column. The analyzer models the watchlist helper with a string SearchKey. It cannot validate data availability, service-specific limits or behavioral accuracy. No live Azure workspace was used.
+
+## Earlier reviews
+
 
 Reviewed 2026-12-18. All 85 candidate IDs and deterministic Sentinel analytics-rule GUIDs are retained. The repository's original pack is not a Microsoft-supported solution. This revision audits structure, documented schemas and detection semantics; no live tenant was accessible.
 
@@ -10,7 +33,7 @@ Reviewed 2026-12-18. All 85 candidate IDs and deterministic Sentinel analytics-r
 - Removed the checked-in aggregate ARM and CSV mirror. `python3 export_pack.py --format all` regenerates both from the individual templates and the canonical JSON inventory. Both exports are validated in memory; `exports/` is ignored. Individual ARM and self-contained correlation KQL intentionally repeat required detection logic, because each must remain independently usable.
 - This is repository deduplication, not a live Azure log cleanup or cross-rule alert-suppression change. The existing request-ID normalization/deduplication remains unchanged. Scheduled overlap and complementary signals may still create repeated alerts.
 
-## Verification scope
+## Original v1 verification scope
 
 | Check | Status | Evidence |
 |---|---|---|
@@ -133,10 +156,13 @@ Every rule receives shared normalization/deduplication, stable entity output, so
 ## Run the checks
 
 ```bash
-python build.py
-python validate.py
-python test_review.py
-python live_validate.py --help
+python3 build.py && python3 build_coverage.py
+python3 workbook/build_workbook.py && python3 playbook/build_playbook.py
+python3 validate.py && python3 test_review.py && python3 test_operations.py && python3 test_coverage.py
+python3 export_pack.py --format repeat-group
+python3 export_pack.py --format without-office
+dotnet run --project checks/KqlCheck --configuration Release
+python3 live_validate.py --help
 ```
 
 After confirming the target workspace GUID (customerId), Azure subscription, data permissions and cost, the read-only helper can ask the actual query service for output schema:

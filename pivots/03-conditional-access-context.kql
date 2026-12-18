@@ -1,0 +1,14 @@
+// Compare explicit success/failure decisions for the same case-sensitive delegated token.
+// A difference warrants investigation. Decision timing and CAE can differ.
+let Auth=union isfuzzy=true SigninLogs,AADNonInteractiveUserSignInLogs
+| where TimeGenerated >= ago(7d) and isnotempty(UniqueTokenIdentifier) and isnotempty(UserId)
+| where ConditionalAccessStatus in~ ("success","failure")
+| project Token=UniqueTokenIdentifier,SignInCA=ConditionalAccessStatus,AuthTime=coalesce(CreatedDateTime,TimeGenerated),UserId,AppId,CorrelationId
+| summarize arg_max(AuthTime,*) by Token,UserId,AppId;
+MicrosoftGraphActivityLogs
+| where TimeGenerated >= ago(3h) and isnotempty(SignInActivityId) and isnotempty(RequestId) and isnotempty(AppId)
+| where ConditionalAccessStatus in~ ("success","failure")
+| summarize arg_max(TimeGenerated,*) by AadTenantId,RequestId
+| join kind=inner Auth on $left.SignInActivityId==$right.Token,UserId,AppId
+| where AuthTime <= TimeGenerated+5m and ConditionalAccessStatus !~ SignInCA
+| project TimeGenerated,AadTenantId,RequestId,UserId,AppId,ResponseStatusCode,GraphCA=ConditionalAccessStatus,SignInCA,AuthTime,CorrelationId

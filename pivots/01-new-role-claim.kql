@@ -1,0 +1,16 @@
+// Hunt for a new tenant-wide role claim on a known user's successful write.
+// Wids records a token claim. Check the assignment and PIM history in AuditLogs.
+let Claims=(From:datetime,Until:datetime) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= From and TimeGenerated < Until and isnotempty(AadTenantId) and isnotempty(RequestId)
+    | where isnotempty(UserId) and isnotempty(Wids) and ResponseStatusCode between (200..299)
+    | summarize arg_max(TimeGenerated,UserId,Wids,AppId,RequestMethod) by AadTenantId,RequestId
+    | mv-expand RoleId=extract_all(@"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})",tolower(Wids)) to typeof(string)
+    | where isnotempty(RoleId)
+};
+let Seen=materialize(Claims(ago(14d),ago(3h)) | distinct AadTenantId,UserId,RoleId);
+Claims(ago(3h),now())
+| where RequestMethod in~ ("POST","PATCH","PUT","DELETE")
+| join kind=inner (Seen | distinct AadTenantId,UserId) on AadTenantId,UserId
+| join kind=leftanti Seen on AadTenantId,UserId,RoleId
+| summarize Writes=dcount(RequestId),arg_max(TimeGenerated,RequestId,AppId) by AadTenantId,UserId,RoleId

@@ -1,37 +1,30 @@
-PASS: 100 unique use cases, 100 JSON scheduled-rule templates, 100 detection KQL and 100 authentication correlation KQL files.
-PASS: manifest IDs, deterministic GUIDs, exact query embedding, on-demand aggregate/individual equivalence and disabled defaults.
-PASS: no exact normalized detection duplicates or identical correlation queries; one README section/link set per rule, no full per-rule query copies.
-PASS: supported severity enum, 5m-14d schedule bounds, declared source/watchlist presence, README anchors and lexical balance.
-LIMITATION: no live Azure subscription or Kusto language service; no ARM provider validation, KQL compile/runtime, source availability, permission, alert grouping, or detection-efficacy testing performed.
-Review all 100 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.
-test_all_100_contracts (__main__.Review.test_all_100_contracts) ... ok
-test_all_28_table_contracts (__main__.Review.test_all_28_table_contracts) ... ok
-test_manifest_and_guid_consistency (__main__.Review.test_manifest_and_guid_consistency) ... ok
-test_permission_token_boundaries (__main__.Review.test_permission_token_boundaries) ... ok
-test_specific_regressions (__main__.Review.test_specific_regressions) ... ok
-test_workload_paths (__main__.Review.test_workload_paths) ... ok
+Microsoft Graph Sentinel Detection Pack 2.1.0
+Offline release checks · 19 December 2026
 
-----------------------------------------------------------------------
-Ran 6 tests in 0.051s
+Inventory
+  100 scheduled rules with 100 distinct IDs and 100 disabled templates
+  100 detection KQL files and 100 corresponding token correlation files
+  No missing IDs, template/query drift or normalized duplicate detections
+  13 operational queries and six investigation queries
+  15 optional hunting variants, generated without OfficeActivity
+  Portable catalogue with 230 KQL blocks, including the synthetic route test
 
-OK
-test_coverage_matrix (__main__.Operations.test_coverage_matrix) ... ok
-test_new_predicates (__main__.Operations.test_new_predicates) ... ok
-test_no_legacy_guid_change (__main__.Operations.test_no_legacy_guid_change) ... ok
-test_operations_inventory (__main__.Operations.test_operations_inventory) ... ok
-test_repeat_group_export (__main__.Operations.test_repeat_group_export) ... ok
-test_tenant_guard (__main__.Operations.test_tenant_guard) ... ok
-test_workbook_playbook_templates (__main__.Operations.test_workbook_playbook_templates) ... ok
+Reproduce structural checks with Python 3
+  python3 build.py && python3 build_coverage.py
+  python3 workbook/build_workbook.py && python3 playbook/build_playbook.py
+  python3 validate.py && python3 test_review.py && python3 test_operations.py && python3 test_coverage.py
+  python3 export_pack.py --format all
 
-----------------------------------------------------------------------
-Ran 7 tests in 0.307s
+Reproduce static KQL analysis with .NET 8
+  python3 export_pack.py --format repeat-group
+  python3 export_pack.py --format without-office
+  dotnet run --project checks/KqlCheck --configuration Release
 
-OK
-PASS: 100 unique use cases, 100 JSON scheduled-rule templates, 100 detection KQL and 100 authentication correlation KQL files.
-PASS: manifest IDs, deterministic GUIDs, exact query embedding, on-demand aggregate/individual equivalence and disabled defaults.
-PASS: no exact normalized detection duplicates or identical correlation queries; one README section/link set per rule, no full per-rule query copies.
-PASS: supported severity enum, 5m-14d schedule bounds, declared source/watchlist presence, README anchors and lexical balance.
-LIMITATION: no live Azure subscription or Kusto language service; no ARM provider validation, KQL compile/runtime, source availability, permission, alert grouping, or detection-efficacy testing performed.
-Review all 100 rules and run in tenant Logs before Azure deployment. Defender data/risk logs and configured watchlists are conditional dependencies.
-MG100: queries/MG100.kql; query period=P7D; plan: getschema
-Dry run only. Pass --execute after confirming workspace, licensing, data access and query cost.
+The kql job checks syntax and column references against 34 typed schemas.
+See the job log for the result at the commit under review.
+https://github.com/intomonx/MicrosoftGraph-Sentinel-DetectionPack/actions/workflows/validate.yml
+
+No live Kusto query, ARM provider validation or deployment was performed.
+Before enabling, validate source availability, watchlist content, data shapes,
+tenant isolation, baseline retention, alert overlap and costs. Synthetic and
+structural checks cannot establish alert precision or detection completeness.
