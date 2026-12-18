@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '4262c801-1a9b-5326-835d-e6b562ac718f')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG17 | New application certificate used for Graph access",
+        "description": "Match newly added certificate key GUIDs in Entra audit changes to workload sign-in key ID and Graph token. Correlation: Exact key and token where populated. Tune: Some audit records use Certificate or X509Certificate markers; inspect sample logs and adapt; exclude approved rotations.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet CredentialChanges = AuditLogs\n| where TimeGenerated >= ago(1d) and (Result =~ \"success\" or ResultType =~ \"Success\")\n| where OperationName has_any (\"credential\",\"credentials\",\"secrets\",\"certificate\",\"certificates\") or OperationName in~ (\"Update application\",\"Update service principal\")\n| mv-expand T=TargetResources\n| mv-expand M=T.modifiedProperties\n| extend NewValue=tostring(M.newValue), OldValue=tostring(M.oldValue)\n| where NewValue contains \"AsymmetricX509Cert\"\n| extend Keys=extract_all(@\"(?i)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\", NewValue)\n| mv-expand K=Keys\n| extend CredKey=tolower(tostring(K))\n| where isnotempty(CredKey) and OldValue !contains CredKey\n| project ChangeTime=TimeGenerated, ChangeId=Id, CredentialType=\"AsymmetricX509Cert\", CredKey;\nlet TokenCreds = AADServicePrincipalSignInLogs\n| where TimeGenerated >= ago(1d) and isnotempty(UniqueTokenIdentifier) and isnotempty(ServicePrincipalCredentialKeyId)\n| project AuthToken=UniqueTokenIdentifier, CredKey=tolower(ServicePrincipalCredentialKeyId), AuthTime=TimeGenerated, ServicePrincipalName\n| join kind=inner CredentialChanges on CredKey\n| where AuthTime between (ChangeTime .. ChangeTime + 1d);\nSuccess\n| where isnotempty(SignInActivityId)\n| join kind=inner TokenCreds on $left.SignInActivityId == $right.AuthToken\n| where TimeGenerated >= AuthTime - 5m\n| summarize arg_max(ChangeTime,*) by RequestId\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "Persistence"
+        ],
+        "techniques": [
+          "T1098"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let Identities = IdentityInfo
+| where TimeGenerated >= ago(14d)
+| where isnotempty(AccountObjectId)
+| summarize arg_max(TimeGenerated, *) by AccountObjectId
+| project IdentityId=tolower(AccountObjectId), UPN=tolower(AccountUPN),
+          RolesAssigned=tostring(AssignedRoles), BlastRadius;
+let Clicks = UrlClickEvents
+| where TimeGenerated >= ago(1d)
+| where ThreatTypes has_any ("Phish","Malware") and (ActionType =~ "ClickAllowed" or IsClickedThrough == true)
+| project ClickTime=TimeGenerated, ClickUPN=tolower(AccountUpn), Url, NetworkMessageId
+| where isnotempty(ClickUPN);
+let UserClicks = Identities | join kind=inner Clicks on $left.UPN == $right.ClickUPN;
+let Hits = materialize(
+Success
+| where (Path contains "/messages" or Path contains "/mailfolders" or Path contains "/drive" or Path contains "/sites" or Path contains "/chats" or Path contains "/channels") and isnotempty(UserId)
+| join kind=inner UserClicks on $left.UserId == $right.IdentityId
+| where TimeGenerated between (ClickTime .. ClickTime + 6h)
+| summarize arg_max(ClickTime,*) by RequestId
+);
+let CorrelationAuth = union isfuzzy=true
+    SigninLogs, AADNonInteractiveUserSignInLogs,
+    AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs
+| where TimeGenerated >= ago(7d)
+| extend CtxToken=tostring(column_ifexists("UniqueTokenIdentifier",""))
+| where isnotempty(CtxToken)
+| project CtxToken, CtxAuthTime=TimeGenerated,
+    CtxAuthIP=tostring(column_ifexists("IPAddress","")),
+    CtxAuthApp=tostring(column_ifexists("AppId","")),
+    CtxAuthUser=tostring(column_ifexists("UserPrincipalName","")),
+    CtxAuthSource=tostring(column_ifexists("Type","")),
+    CtxAuthAgent=tostring(column_ifexists("UserAgent","")),
+    CtxAuthRisk=tostring(column_ifexists("RiskLevelDuringSignIn","")),
+    CtxAuthSession=tostring(column_ifexists("SessionId","")),
+    CtxAuthCA=tostring(column_ifexists("ConditionalAccessStatus",""))
+| summarize arg_max(CtxAuthTime,*) by CtxToken;
+Hits
+| join kind=leftouter CorrelationAuth on $left.SignInActivityId == $right.CtxToken
+| extend CtxExactTokenMatch=isnotempty(CtxToken),
+    CtxIPMismatch=iff(isnotempty(CtxAuthIP) and isnotempty(IPAddress), IPAddress != CtxAuthIP, bool(null))
+| order by TimeGenerated desc

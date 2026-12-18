@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '6c6355d9-a245-551d-bd1e-58f57cf369ba')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG23 | Application-only API call volume spike",
+        "description": "Compare current three-hour appetite of app-context requests against prior active three-hour buckets; exclude delegated context. Correlation: Behavioral / heuristic. Tune: Compare same business hours, workload and scheduled jobs; absence of UserId is a context heuristic.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "Medium",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet History=G(14d)|where Ok and isempty(UserId) and isnotempty(ServicePrincipalId) and TimeGenerated < ago(3h)\n| summarize N=dcount(RequestId) by AadTenantId,ServicePrincipalId,AppId,Bucket=bin(TimeGenerated,3h)\n| summarize Avg=avg(N),Buckets=count() by AadTenantId,ServicePrincipalId,AppId|where Buckets>=5;\nSuccess\n| where isempty(UserId) and isnotempty(ServicePrincipalId)\n| summarize Requests=dcount(RequestId), arg_max(TimeGenerated,*) by AadTenantId,ServicePrincipalId,AppId\n| join kind=inner History on AadTenantId,ServicePrincipalId,AppId\n| where Requests >= 100 and Requests >= 5*Avg\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P14D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "Collection"
+        ],
+        "techniques": [
+          "T1213"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

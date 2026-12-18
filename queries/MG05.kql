@@ -1,0 +1,25 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let RiskAuth = union isfuzzy=true SigninLogs, AADNonInteractiveUserSignInLogs
+| where TimeGenerated >= ago(7d) and ResultType == "0"
+| where RiskLevelDuringSignIn in~ ("medium","high") and isnotempty(UniqueTokenIdentifier)
+| project RiskToken=UniqueTokenIdentifier, RiskTime=TimeGenerated, RiskLevelDuringSignIn, UserPrincipalName
+| summarize arg_max(RiskTime,*) by RiskToken;
+Success
+| where isnotempty(SignInActivityId)
+| join kind=inner RiskAuth on $left.SignInActivityId == $right.RiskToken
+| where TimeGenerated >= RiskTime - 5m

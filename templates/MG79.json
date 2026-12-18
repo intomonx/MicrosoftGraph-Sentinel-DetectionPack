@@ -1,0 +1,93 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '45f798e8-fe9d-5d35-b386-0f957abb091d')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG79 | Graph privileged changes followed by Azure control-plane writes",
+        "description": "Correlate successful Graph permission/credential/role change to a later Azure control-plane write using actor object or app ID extracted from AzureActivity claims. Correlation: Actor claims/time, not same token. Tune: Graph and ARM resource tokens differ. Join is entity/time only; Azure operations can be routine and require actual resulting RBAC change confirmation.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet AzureWrites=AzureActivity\n| where TimeGenerated>=ago(1d)\n| where ActivityStatusValue in~ (\"Success\",\"Succeeded\") and OperationNameValue has_any (\"write\",\"delete\",\"action\")\n| extend ClaimObj=tolower(coalesce(tostring(Claims_d.oid),tostring(Claims_d[\"http://schemas.microsoft.com/identity/claims/objectidentifier\"]))), ClaimApp=tolower(tostring(Claims_d.appid))\n| extend AzureActor=coalesce(ClaimObj,ClaimApp)\n| where isnotempty(AzureActor)\n| project AzureTime=TimeGenerated,AzureActor,AzureOperation=OperationNameValue,AzureResource=_ResourceId,AzureCaller=Caller;\nSuccess\n| where IsWrite and (Path contains \"/approleassignments\" or Path contains \"/addpassword\" or Path contains \"/addkey\" or Path contains \"/rolemanagement/directory\" or Path contains \"/federatedidentitycredentials\")\n| extend GraphActor=tolower(ActorKey)\n| join kind=inner AzureWrites on $left.GraphActor == $right.AzureActor\n| where AzureTime between (TimeGenerated .. TimeGenerated + 2h)\n| summarize arg_min(AzureTime,*) by RequestId\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "PrivilegeEscalation",
+          "Impact"
+        ],
+        "techniques": [
+          "T1098"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

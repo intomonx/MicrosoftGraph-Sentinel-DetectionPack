@@ -1,0 +1,38 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let Changes = AuditLogs
+| where TimeGenerated >= ago(1d)
+| where Result =~ "success" or ResultType =~ "Success"
+| mv-expand Target = TargetResources
+| extend AuditUser=tostring(InitiatedBy.user.id),
+         AuditSP=tostring(InitiatedBy.app.servicePrincipalId),
+         AuditApp=tostring(InitiatedBy.app.appId),
+         TargetId=tolower(tostring(Target.id)),
+         TargetType=tostring(Target.type),
+         TargetName=tostring(Target.displayName),
+         Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
+| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)
+| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,
+          AuditUser, AuditSP, AuditApp, TargetId, TargetType,
+          TargetName, Modified, ChangedProperties, Action=OperationName;
+let Relevant = Changes | where Action in~ ("Consent to application","Add delegated permission grant","Add app role assignment to service principal","Add app role assignment to the service principal") | where Modified has_any ("RoleManagement","Directory","Mail","Files","AppRoleAssignment","Policy") or Action has "role assignment";
+Success
+| where IsWrite and (Path contains "/approleassignments" or Path contains "/approleassignedto" or Family=="oauth2permissiongrants")
+| extend GraphActor=coalesce(UserId,ServicePrincipalId,AppId)
+| join kind=inner Relevant on $left.GraphActor == $right.AuditActor
+| where abs(datetime_diff("minute", TimeGenerated, AuditTime)) <= 30
+| summarize arg_min(AuditTime, *) by RequestId

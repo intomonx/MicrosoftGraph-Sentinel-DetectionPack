@@ -1,0 +1,94 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '49c1453b-b577-59a3-b56a-fa7ca826b7c2')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG58 | Suspicious OAuth consent followed by sending email",
+        "description": "Join successful send/reply/forward requests to recent consent targeting the calling service principal; correlate to a token-linked Exchange Send record when populated. Correlation: SP/time plus exact workload token. Tune: Approved notification/send apps are expected; require confirmed client SP and Exchange token fields.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Changes = AuditLogs\n| where TimeGenerated >= ago(1d)\n| where Result =~ \"success\" or ResultType =~ \"Success\"\n| mv-expand Target = TargetResources\n| extend AuditUser=tostring(InitiatedBy.user.id),\n         AuditSP=tostring(InitiatedBy.app.servicePrincipalId),\n         AuditApp=tostring(InitiatedBy.app.appId),\n         TargetId=tolower(tostring(Target.id)),\n         TargetType=tostring(Target.type),\n         TargetName=tostring(Target.displayName),\n         Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties\n| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)\n| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,\n          AuditUser, AuditSP, AuditApp, TargetId, TargetType,\n          TargetName, Modified, ChangedProperties, Action=OperationName;\nlet WorkloadAudit = OfficeActivity\n| where TimeGenerated >= ago(1d)\n| where isempty(ResultStatus) or ResultStatus in~ (\"Succeeded\",\"Success\",\"True\",\"PartiallySucceeded\")\n| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),\n         WorkSession=tostring(AppAccessContext.AADSessionId)\n| where isnotempty(WorkToken)\n| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,\n          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,\n          WorkDetails=strcat(tostring(Parameters), \" \", tostring(OperationProperties)),\n          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus;\nlet Relevant = Changes | where Action in~ (\"Consent to application\",\"Add delegated permission grant\",\"Add app role assignment to service principal\",\"Add app role assignment to the service principal\")  | where isnotempty(TargetId);\nSuccess\n| where (RequestMethod =~ \"POST\" and Path matches regex @\"(/sendmail|/send|/reply|/replyall|/forward)(/|$)\") and isnotempty(ServicePrincipalId)\n| extend GraphTarget=tolower(ServicePrincipalId)\n| join kind=inner Relevant on $left.GraphTarget == $right.TargetId\n| where TimeGenerated between (AuditTime .. (AuditTime + 1440m))\n| summarize arg_max(AuditTime, *) by RequestId\n| join kind=inner (WorkloadAudit|where Operation in~ (\"Send\",\"SendAs\",\"SendOnBehalf\")) on $left.SignInActivityId == $right.WorkToken\n| where abs(datetime_diff(\"minute\", TimeGenerated, WorkTime)) <= 60\n| summarize arg_max(WorkTime,*) by RequestId\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "Persistence",
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1098",
+          "T1566"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

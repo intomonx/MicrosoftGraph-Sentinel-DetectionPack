@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', 'bd4d8ecd-86ef-571c-b46d-c40a4c8b7c5d')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG25 | App with missing verified publisher accesses sensitive resources",
+        "description": "Join latest OAuth app governance inventory by OAuth application ID; flag missing verified publisher ID (origin is carried as review context). Correlation: App ID match; publisher risk heuristic. Tune: App governance preview table may only be in Defender advanced hunting; only deploy if available in analytics context. Missing verification is not malicious; approve internal apps.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Inventory=OAuthAppInfo\n| extend InvTime=todatetime(column_ifexists(\"Timestamp\",column_ifexists(\"TimeGenerated\",datetime(null))))\n| where InvTime >= ago(14d) and isnotempty(OAuthAppId)\n| summarize arg_max(InvTime,*) by OAuthAppId\n| extend PublisherId=tostring(VerifiedPublisher.VerifiedPublisherId)\n| where isempty(PublisherId)\n| project InventoryApp=OAuthAppId, InventoryName=AppName, PublisherId, AppOrigin,PrivilegeLevel;\nSuccess\n| where (Path contains \"/messages\" or Path contains \"/mailfolders\" or Path contains \"/drive\" or Path contains \"/sites\" or Path contains \"/chats\" or Path contains \"/channels\")\n| join kind=inner Inventory on $left.AppId == $right.InventoryApp\n| summarize arg_max(TimeGenerated,*) by AadTenantId,AppId,ActorKey\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P14D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "Collection"
+        ],
+        "techniques": [
+          "T1213"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

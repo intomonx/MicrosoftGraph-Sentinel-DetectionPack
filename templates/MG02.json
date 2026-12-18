@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', 'b26f2cc3-2b10-50b4-a126-38083b406011')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG02 | Graph IP differs from token issuance IP",
+        "description": "Compare successful API caller IP with the authentication IP for exactly the same token. Correlation: Exact token; IP mismatch heuristic. Tune: Tune for trusted egress, proxy/NAT, on-behalf-of flows and mobile network changes.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "Medium",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Auth = union isfuzzy=true\n    SigninLogs, AADNonInteractiveUserSignInLogs,\n    AADServicePrincipalSignInLogs, AADManagedIdentitySignInLogs, ADFSSignInLogs\n    | where TimeGenerated >= ago(7d)\n    | extend TokenKey = tostring(column_ifexists(\"UniqueTokenIdentifier\", \"\"))\n    | where isnotempty(TokenKey)\n    | project TokenKey, AuthTime=TimeGenerated,\n              AuthIP=tostring(column_ifexists(\"IPAddress\", \"\")),\n              AuthApp=tostring(column_ifexists(\"AppId\", \"\")),\n              AuthUA=tostring(column_ifexists(\"UserAgent\", \"\")),\n              AuthType=tostring(column_ifexists(\"Type\", \"\")),\n              AuthCountry=tostring(column_ifexists(\"Location\", \"\"))\n    | summarize arg_max(AuthTime, *) by TokenKey;\nSuccess\n| where isnotempty(SignInActivityId)\n| join kind=inner Auth on $left.SignInActivityId == $right.TokenKey\n| where TimeGenerated >= AuthTime - 5m\n| where isnotempty(IPAddress) and isnotempty(AuthIP) and IPAddress != AuthIP\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P7D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "CredentialAccess"
+        ],
+        "techniques": [
+          "T1550"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

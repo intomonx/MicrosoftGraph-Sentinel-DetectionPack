@@ -1,0 +1,34 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let WorkloadAudit = OfficeActivity
+| where TimeGenerated >= ago(1d)
+| where isempty(ResultStatus) or ResultStatus in~ ("Succeeded","Success","True","PartiallySucceeded")
+| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),
+         WorkSession=tostring(AppAccessContext.AADSessionId)
+| where isnotempty(WorkToken)
+| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,
+          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,
+          WorkDetails=strcat(tostring(Parameters), " ", tostring(OperationProperties)),
+          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus, WorkLabel=SensitivityLabelId, WorkSite=Site_;
+let TeamsAudit=WorkloadAudit|where Workload has "Teams" and (Operation in~ ("MessageSent","ChatMessageSent","ChannelMessageSent"))
+| summarize RelatedTeamsOperations=make_set(Operation,30), LastTeamsAudit=max(WorkTime) by WorkToken;
+Success
+| where RequestMethod =~ "POST" and (Path contains "/chats" or Path contains "/channels") and Path contains "/messages"
+| summarize Requests=dcount(RequestId), arg_max(TimeGenerated, *) by AadTenantId, ActorKey, AppId, Bucket=bin(TimeGenerated, 1h)
+| where Requests >= 30
+| join kind=leftouter TeamsAudit on $left.SignInActivityId == $right.WorkToken
+| extend TeamsAuditMatched=isnotnull(LastTeamsAudit)

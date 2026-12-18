@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', 'c85a1430-22da-5007-b2ee-dcec5381248f')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG50 | Application redirect or federation settings changed",
+        "description": "Graph write correlated with audit property names for redirect URIs or federation settings. Correlation: Actor or target identity/time; verify request and audit object. Tune: Require actual changed values; expected app registration updates may be frequent.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Changes = AuditLogs\n| where TimeGenerated >= ago(1d)\n| where Result =~ \"success\" or ResultType =~ \"Success\"\n| mv-expand Target = TargetResources\n| extend AuditUser=tostring(InitiatedBy.user.id),\n         AuditSP=tostring(InitiatedBy.app.servicePrincipalId),\n         AuditApp=tostring(InitiatedBy.app.appId),\n         TargetId=tolower(tostring(Target.id)),\n         TargetType=tostring(Target.type),\n         TargetName=tostring(Target.displayName),\n         Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties\n| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)\n| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,\n          AuditUser, AuditSP, AuditApp, TargetId, TargetType,\n          TargetName, Modified, ChangedProperties, Action=OperationName;\nlet Relevant = Changes | where Action has \"application\" or Action has \"federation\" | where Modified has_any (\"ReplyUrls\",\"RedirectUris\",\"Federation\",\"IssuerUri\",\"PassiveLogOnUri\");\nSuccess\n| where IsWrite and (Family==\"applications\" or Path contains \"/federationconfiguration\")\n| extend GraphActor=coalesce(UserId,ServicePrincipalId,AppId)\n| join kind=inner Relevant on $left.GraphActor == $right.AuditActor\n| where abs(datetime_diff(\"minute\", TimeGenerated, AuditTime)) <= 30\n| summarize arg_min(AuditTime, *) by RequestId\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P1D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "Persistence"
+        ],
+        "techniques": [
+          "T1556"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

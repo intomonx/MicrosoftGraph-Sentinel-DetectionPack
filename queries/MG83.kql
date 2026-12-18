@@ -1,0 +1,23 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let Hist=G(14d)|where Ok and TimeGenerated < ago(3h)
+| summarize N=dcount(RequestId),Bytes=sum(ResponseSizeBytes) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,3h)
+| summarize AvgN=avg(N),AvgBytes=avg(Bytes),Samples=count() by AadTenantId,ActorKey,AppId|where Samples>=5;
+Success
+| summarize Requests=dcount(RequestId),ResponseBytes=sum(ResponseSizeBytes),arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId
+| join kind=inner Hist on AadTenantId,ActorKey,AppId
+| where (Requests>=200 and Requests>=5*AvgN) or (ResponseBytes>=10485760 and ResponseBytes>=5*AvgBytes)

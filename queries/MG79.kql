@@ -1,0 +1,29 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let AzureWrites=AzureActivity
+| where TimeGenerated>=ago(1d)
+| where ActivityStatusValue in~ ("Success","Succeeded") and OperationNameValue has_any ("write","delete","action")
+| extend ClaimObj=tolower(coalesce(tostring(Claims_d.oid),tostring(Claims_d["http://schemas.microsoft.com/identity/claims/objectidentifier"]))), ClaimApp=tolower(tostring(Claims_d.appid))
+| extend AzureActor=coalesce(ClaimObj,ClaimApp)
+| where isnotempty(AzureActor)
+| project AzureTime=TimeGenerated,AzureActor,AzureOperation=OperationNameValue,AzureResource=_ResourceId,AzureCaller=Caller;
+Success
+| where IsWrite and (Path contains "/approleassignments" or Path contains "/addpassword" or Path contains "/addkey" or Path contains "/rolemanagement/directory" or Path contains "/federatedidentitycredentials")
+| extend GraphActor=tolower(ActorKey)
+| join kind=inner AzureWrites on $left.GraphActor == $right.AzureActor
+| where AzureTime between (TimeGenerated .. TimeGenerated + 2h)
+| summarize arg_min(AzureTime,*) by RequestId

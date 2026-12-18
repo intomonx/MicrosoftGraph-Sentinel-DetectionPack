@@ -1,0 +1,94 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '0928f982-844f-57ef-97a8-8488bc85be35')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG84 | AI application uses a privileged Graph endpoint",
+        "description": "Match Graph application ID to configured AI-agent/application inventory and alert when privileged claims accompany a sensitive write or bulk-sensitive read. Correlation: Configured app attribution plus behavior. Tune: Populate approved and discovered AI client app IDs (not display names). Graph logs do not identify prompts or prove AI provenance.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "High",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet AIApps=_GetWatchlist(\"MGAIApps\") | project WatchKey=tolower(tostring(SearchKey)) | where isnotempty(WatchKey) | distinct WatchKey;\nSuccess\n| where (Roles has_any (\"RoleManagement.ReadWrite.Directory\",\"Directory.ReadWrite.All\",\"AppRoleAssignment.ReadWrite.All\",\"Application.ReadWrite.All\",\"Policy.ReadWrite.ConditionalAccess\",\"Mail.ReadWrite\",\"Files.ReadWrite.All\",\"UserAuthenticationMethod.ReadWrite.All\") or Scopes has_any (\"RoleManagement.ReadWrite.Directory\",\"Directory.ReadWrite.All\",\"Application.ReadWrite.All\",\"Policy.ReadWrite.ConditionalAccess\",\"UserAuthenticationMethod.ReadWrite.All\"))\n| where ((Path contains \"/messages\" or Path contains \"/mailfolders\" or Path contains \"/drive\" or Path contains \"/sites\" or Path contains \"/chats\" or Path contains \"/channels\") or Family in (\"applications\",\"serviceprincipals\",\"rolemanagement\",\"identity\",\"policies\",\"security\",\"devicemanagement\"))\n| extend AIKey=tolower(AppId)\n| join kind=inner AIApps on $left.AIKey == $right.WatchKey\n| summarize Requests=dcount(RequestId),Writes=countif(IsWrite),arg_max(TimeGenerated,*) by AadTenantId,ActorKey,AppId,Bucket=bin(TimeGenerated,30m)\n| where Writes>0 or Requests>=50\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "PT3H",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "PrivilegeEscalation",
+          "Collection"
+        ],
+        "techniques": [
+          "T1098",
+          "T1213"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

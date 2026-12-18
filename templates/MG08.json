@@ -1,0 +1,92 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "workspaceName": {
+      "type": "string",
+      "metadata": {
+        "description": "Existing Sentinel-enabled Log Analytics workspace name in target resource group."
+      }
+    },
+    "enabled": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "Keep false until query, dependencies, thresholds and false positives are validated."
+      }
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.OperationalInsights/workspaces/providers/alertRules",
+      "apiVersion": "2024-03-01",
+      "name": "[concat(parameters('workspaceName'), '/Microsoft.SecurityInsights/', '50f5dee2-03c1-599e-b270-4162c834301a')]",
+      "kind": "Scheduled",
+      "properties": {
+        "displayName": "MG08 | Unfamiliar device accessing sensitive resources",
+        "description": "Require a new Entra device for a previously seen actor/app and enrich using latest Defender device inventory. Correlation: Device ID match; novelty heuristic. Tune: New corporate devices and re-enrollment are expected; inventory lag can leave enrichment empty.",
+        "enabled": "[parameters('enabled')]",
+        "severity": "Medium",
+        "query": "// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.\n// TimeGenerated is event time; retain overlap for source delivery latency.\nlet G = (window:timespan) {\n    MicrosoftGraphActivityLogs\n    | where TimeGenerated >= ago(window)\n    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, \"?\")[0])))\n    | extend Path = replace_regex(Path, @\"^/(v1\\.0|beta)(/|$)\", \"/\")\n    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),\n             Ok = ResponseStatusCode between (200 .. 299),\n             IsWrite = RequestMethod in~ (\"POST\", \"PATCH\", \"PUT\", \"DELETE\"),\n             TargetUser = extract(@\"^/users/([^/]+)\", 1, Path),\n             Family = extract(@\"^/([^/]+)\", 1, Path)\n    | where isnotempty(ActorKey)\n};\nlet Recent = G(3h);\nlet Success = Recent | where Ok;\nlet Known = G(14d) | where TimeGenerated < ago(3h) and Ok and isnotempty(DeviceId)\n| distinct AadTenantId, ActorKey, AppId, DeviceId;\nlet Existing = Known | distinct AadTenantId, ActorKey, AppId;\nlet Devices = DeviceInfo | where TimeGenerated >= ago(14d) and isnotempty(AadDeviceId)\n| summarize arg_max(TimeGenerated,*) by AadDeviceId\n| project EntraDevice=AadDeviceId, EndpointId=DeviceId, DeviceName, OnboardingStatus;\nSuccess\n| where (Path contains \"/messages\" or Path contains \"/mailfolders\" or Path contains \"/drive\" or Path contains \"/sites\" or Path contains \"/chats\" or Path contains \"/channels\") and isnotempty(DeviceId)\n| join kind=inner Existing on AadTenantId,ActorKey,AppId\n| join kind=leftanti Known on AadTenantId,ActorKey,AppId,DeviceId\n| join kind=leftouter Devices on $left.DeviceId == $right.EntraDevice\n",
+        "queryFrequency": "PT30M",
+        "queryPeriod": "P14D",
+        "triggerOperator": "GreaterThan",
+        "triggerThreshold": 0,
+        "suppressionEnabled": false,
+        "suppressionDuration": "PT5H",
+        "tactics": [
+          "InitialAccess"
+        ],
+        "techniques": [
+          "T1078"
+        ],
+        "eventGroupingSettings": {
+          "aggregationKind": "SingleAlert"
+        },
+        "incidentConfiguration": {
+          "createIncident": true,
+          "groupingConfiguration": {
+            "enabled": true,
+            "reopenClosedIncident": false,
+            "lookbackDuration": "PT3H",
+            "matchingMethod": "Selected",
+            "groupByEntities": [
+              "Account",
+              "IP"
+            ],
+            "groupByAlertDetails": [],
+            "groupByCustomDetails": [
+              "AppId"
+            ]
+          }
+        },
+        "entityMappings": [
+          {
+            "entityType": "Account",
+            "fieldMappings": [
+              {
+                "identifier": "AadUserId",
+                "columnName": "UserId"
+              }
+            ]
+          },
+          {
+            "entityType": "IP",
+            "fieldMappings": [
+              {
+                "identifier": "Address",
+                "columnName": "IPAddress"
+              }
+            ]
+          }
+        ],
+        "customDetails": {
+          "AppId": "AppId",
+          "ServicePrincipalId": "ServicePrincipalId",
+          "RequestId": "RequestId",
+          "GraphTenant": "AadTenantId"
+        }
+      }
+    }
+  ]
+}

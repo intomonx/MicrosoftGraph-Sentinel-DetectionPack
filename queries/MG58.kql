@@ -1,0 +1,51 @@
+// Microsoft Graph activity logs; single Entra tenant per workspace is assumed.
+// TimeGenerated is event time; retain overlap for source delivery latency.
+let G = (window:timespan) {
+    MicrosoftGraphActivityLogs
+    | where TimeGenerated >= ago(window)
+    | extend Path = tolower(coalesce(tostring(parse_url(RequestUri).Path), tostring(split(RequestUri, "?")[0])))
+    | extend Path = replace_regex(Path, @"^/(v1\.0|beta)(/|$)", "/")
+    | extend ActorKey = coalesce(UserId, ServicePrincipalId, AppId),
+             Ok = ResponseStatusCode between (200 .. 299),
+             IsWrite = RequestMethod in~ ("POST", "PATCH", "PUT", "DELETE"),
+             TargetUser = extract(@"^/users/([^/]+)", 1, Path),
+             Family = extract(@"^/([^/]+)", 1, Path)
+    | where isnotempty(ActorKey)
+};
+let Recent = G(3h);
+let Success = Recent | where Ok;
+let Changes = AuditLogs
+| where TimeGenerated >= ago(1d)
+| where Result =~ "success" or ResultType =~ "Success"
+| mv-expand Target = TargetResources
+| extend AuditUser=tostring(InitiatedBy.user.id),
+         AuditSP=tostring(InitiatedBy.app.servicePrincipalId),
+         AuditApp=tostring(InitiatedBy.app.appId),
+         TargetId=tolower(tostring(Target.id)),
+         TargetType=tostring(Target.type),
+         TargetName=tostring(Target.displayName),
+         Modified=tostring(Target.modifiedProperties), ChangedProperties=Target.modifiedProperties
+| extend AuditActor=coalesce(AuditUser,AuditSP,AuditApp)
+| project AuditTime=TimeGenerated, AuditId=Id, AuditActor,
+          AuditUser, AuditSP, AuditApp, TargetId, TargetType,
+          TargetName, Modified, ChangedProperties, Action=OperationName;
+let WorkloadAudit = OfficeActivity
+| where TimeGenerated >= ago(1d)
+| where isempty(ResultStatus) or ResultStatus in~ ("Succeeded","Success","True","PartiallySucceeded")
+| extend WorkToken=tostring(AppAccessContext.UniqueTokenId),
+         WorkSession=tostring(AppAccessContext.AADSessionId)
+| where isnotempty(WorkToken)
+| project WorkToken, WorkSession, WorkTime=TimeGenerated, Operation,
+          Workload=OfficeWorkload, WorkUser=UserId, WorkObject=OfficeObjectId,
+          WorkDetails=strcat(tostring(Parameters), " ", tostring(OperationProperties)),
+          MailboxOwner=MailboxOwnerUPN, WorkResult=ResultStatus;
+let Relevant = Changes | where Action in~ ("Consent to application","Add delegated permission grant","Add app role assignment to service principal","Add app role assignment to the service principal")  | where isnotempty(TargetId);
+Success
+| where (RequestMethod =~ "POST" and Path matches regex @"(/sendmail|/send|/reply|/replyall|/forward)(/|$)") and isnotempty(ServicePrincipalId)
+| extend GraphTarget=tolower(ServicePrincipalId)
+| join kind=inner Relevant on $left.GraphTarget == $right.TargetId
+| where TimeGenerated between (AuditTime .. (AuditTime + 1440m))
+| summarize arg_max(AuditTime, *) by RequestId
+| join kind=inner (WorkloadAudit|where Operation in~ ("Send","SendAs","SendOnBehalf")) on $left.SignInActivityId == $right.WorkToken
+| where abs(datetime_diff("minute", TimeGenerated, WorkTime)) <= 60
+| summarize arg_max(WorkTime,*) by RequestId
